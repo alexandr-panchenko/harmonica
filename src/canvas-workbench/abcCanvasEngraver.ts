@@ -1,5 +1,7 @@
 import abcjs from "abcjs";
+import { RecordingPath2D, type RecordingContext } from "canvas-ir";
 import { adaptAbc, bindAbcRender, extendStaffLines } from "../notation/abc/AbcAdapter";
+import { noteName } from "../music/pitch";
 import {
   CANONICAL_PPQ,
   type EditableArrangement,
@@ -7,7 +9,69 @@ import {
 } from "../score-editor/editorTypes";
 import { serializeArrangementToAbcWithMap } from "../score-editor/serialization";
 
-export interface EngravedNoteBox {
+export interface SvgTransformOp {
+  readonly kind: "translate" | "scale" | "rotate" | "matrix";
+  readonly values: readonly number[];
+}
+
+export interface VectorPaint {
+  readonly fill: string;
+  readonly stroke: string;
+  readonly strokeWidth: number;
+  readonly opacity: number;
+  readonly fontFamily: string;
+  readonly fontSize: number;
+  readonly fontWeight: string;
+  readonly fontStyle: string;
+  readonly textAnchor: "start" | "middle" | "end";
+}
+
+export type VectorGraphicNode =
+  | {
+      readonly kind: "path";
+      readonly path: RecordingPath2D;
+      readonly paint: VectorPaint;
+      readonly transforms: readonly SvgTransformOp[];
+    }
+  | {
+      readonly kind: "line";
+      readonly x1: number;
+      readonly y1: number;
+      readonly x2: number;
+      readonly y2: number;
+      readonly paint: VectorPaint;
+      readonly transforms: readonly SvgTransformOp[];
+    }
+  | {
+      readonly kind: "rect";
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+      readonly rx: number;
+      readonly ry: number;
+      readonly paint: VectorPaint;
+      readonly transforms: readonly SvgTransformOp[];
+    }
+  | {
+      readonly kind: "ellipse";
+      readonly cx: number;
+      readonly cy: number;
+      readonly rx: number;
+      readonly ry: number;
+      readonly paint: VectorPaint;
+      readonly transforms: readonly SvgTransformOp[];
+    }
+  | {
+      readonly kind: "text";
+      readonly text: string;
+      readonly x: number;
+      readonly y: number;
+      readonly paint: VectorPaint;
+      readonly transforms: readonly SvgTransformOp[];
+    };
+
+export interface EngravedEventVectorGroup {
   readonly eventId: string;
   readonly kind: "note" | "rest";
   readonly midi: number | undefined;
@@ -20,16 +84,35 @@ export interface EngravedNoteBox {
   readonly noteheadY: number;
   readonly staffTop: number;
   readonly staffBottom: number;
+  readonly nodes: readonly VectorGraphicNode[];
 }
 
-export interface EngravedScoreSurface {
+export interface EngravedVectorScore {
   readonly abc: string;
   readonly width: number;
   readonly height: number;
-  readonly image: HTMLImageElement;
-  readonly noteBoxes: readonly EngravedNoteBox[];
-  readonly primaryBoxByEventId: ReadonlyMap<string, EngravedNoteBox>;
+  readonly viewBox: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  };
+  readonly chromeNodes: readonly VectorGraphicNode[];
+  readonly eventGroups: readonly EngravedEventVectorGroup[];
+  readonly primaryGroupByEventId: ReadonlyMap<string, EngravedEventVectorGroup>;
 }
+
+const DEFAULT_PAINT: VectorPaint = {
+  fill: "currentColor",
+  stroke: "none",
+  strokeWidth: 1,
+  opacity: 1,
+  fontFamily: "Georgia, serif",
+  fontSize: 14,
+  fontWeight: "400",
+  fontStyle: "normal",
+  textAnchor: "start",
+};
 
 /**
  * Finds the canonical event sounding at `playheadBeat` for synchronized playhead + instrument visualization.
@@ -48,17 +131,238 @@ export function findActiveEventAtBeat(
 }
 
 /**
- * Engraves a canonical `EditableArrangement` using real `abcjs` in a detached offscreen DOM container,
- * measures exact notehead/event bounding boxes mapped by stable `EditableEvent.id`, and produces
- * a crisp vector `HTMLImageElement` ready for `CanvasIR` (`rec.drawImage`).
+ * Parses an SVG `transform` attribute string into ordered transform ops.
  */
-export function engraveArrangementToCanvasImage(
+export function parseSvgTransformList(raw: string | null): SvgTransformOp[] {
+  if (!raw) return [];
+  const ops: SvgTransformOp[] = [];
+  const regex = /(translate|scale|rotate|matrix)\s*\(([^)]+)\)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(raw)) !== null) {
+    const kind = match[1]!.toLowerCase() as SvgTransformOp["kind"];
+    const values = match[2]!
+      .trim()
+      .split(/[\s,]+/)
+      .map((n) => Number.parseFloat(n))
+      .filter((n) => Number.isFinite(n));
+    if (values.length > 0) {
+      ops.push({ kind, values });
+    }
+  }
+  return ops;
+}
+
+function parseStyleDeclarations(styleAttr: string | null): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!styleAttr) return map;
+  for (const part of styleAttr.split(";")) {
+    const idx = part.indexOf(":");
+    if (idx < 0) continue;
+    const key = part.slice(0, idx).trim().toLowerCase();
+    const val = part.slice(idx + 1).trim();
+    if (key && val) map.set(key, val);
+  }
+  return map;
+}
+
+function readPaintAttr(el: Element, styleMap: Map<string, string>, name: string): string | null {
+  return styleMap.get(name) ?? el.getAttribute(name);
+}
+
+function inheritPaint(el: Element, parent: VectorPaint): VectorPaint {
+  const styleMap = parseStyleDeclarations(el.getAttribute("style"));
+  const fillRaw = readPaintAttr(el, styleMap, "fill");
+  const strokeRaw = readPaintAttr(el, styleMap, "stroke");
+  const strokeWidthRaw = readPaintAttr(el, styleMap, "stroke-width");
+  const opacityRaw = readPaintAttr(el, styleMap, "opacity");
+  const fontFamilyRaw = readPaintAttr(el, styleMap, "font-family");
+  const fontSizeRaw = readPaintAttr(el, styleMap, "font-size");
+  const fontWeightRaw = readPaintAttr(el, styleMap, "font-weight");
+  const fontStyleRaw = readPaintAttr(el, styleMap, "font-style");
+  const textAnchorRaw = readPaintAttr(el, styleMap, "text-anchor");
+
+  const parsedStrokeWidth = strokeWidthRaw ? Number.parseFloat(strokeWidthRaw) : NaN;
+  const parsedOpacity = opacityRaw ? Number.parseFloat(opacityRaw) : NaN;
+  const parsedFontSize = fontSizeRaw ? Number.parseFloat(fontSizeRaw) : NaN;
+
+  const textAnchor =
+    textAnchorRaw === "middle" || textAnchorRaw === "end" || textAnchorRaw === "start"
+      ? textAnchorRaw
+      : parent.textAnchor;
+
+  return {
+    fill: fillRaw ?? parent.fill,
+    stroke: strokeRaw ?? parent.stroke,
+    strokeWidth: Number.isFinite(parsedStrokeWidth) ? parsedStrokeWidth : parent.strokeWidth,
+    opacity: Number.isFinite(parsedOpacity) ? parent.opacity * parsedOpacity : parent.opacity,
+    fontFamily: fontFamilyRaw ?? parent.fontFamily,
+    fontSize: Number.isFinite(parsedFontSize) ? parsedFontSize : parent.fontSize,
+    fontWeight: fontWeightRaw ?? parent.fontWeight,
+    fontStyle: fontStyleRaw ?? parent.fontStyle,
+    textAnchor,
+  };
+}
+
+function parsePointsToPath(pointsAttr: string | null, close: boolean): RecordingPath2D | null {
+  if (!pointsAttr) return null;
+  const nums = pointsAttr
+    .trim()
+    .split(/[\s,]+/)
+    .map((n) => Number.parseFloat(n))
+    .filter((n) => Number.isFinite(n));
+  if (nums.length < 4) return null;
+  const p = new RecordingPath2D();
+  p.moveTo(nums[0]!, nums[1]!);
+  for (let i = 2; i + 1 < nums.length; i += 2) {
+    p.lineTo(nums[i]!, nums[i + 1]!);
+  }
+  if (close) p.closePath();
+  return p;
+}
+
+function collectSvgNodes(
+  el: Element,
+  parentPaint: VectorPaint,
+  parentTransforms: readonly SvgTransformOp[],
+  activeEventId: string | null,
+  chromeNodes: VectorGraphicNode[],
+  eventNodesMap: Map<string, VectorGraphicNode[]>,
+): void {
+  const tag = el.tagName.toLowerCase();
+  if (tag === "defs" || tag === "style" || tag === "title" || tag === "desc") {
+    return;
+  }
+
+  const paint = inheritPaint(el, parentPaint);
+  const localTransforms = parseSvgTransformList(el.getAttribute("transform"));
+  const transforms =
+    localTransforms.length > 0 ? [...parentTransforms, ...localTransforms] : parentTransforms;
+
+  const ownEventId = el.getAttribute("data-canonical-event-id") ?? activeEventId;
+  const pushNode = (node: VectorGraphicNode) => {
+    if (ownEventId) {
+      const bucket = eventNodesMap.get(ownEventId) ?? [];
+      bucket.push(node);
+      eventNodesMap.set(ownEventId, bucket);
+    } else {
+      chromeNodes.push(node);
+    }
+  };
+
+  if (tag === "path") {
+    const d = el.getAttribute("d");
+    if (d && d.trim().length > 0) {
+      pushNode({
+        kind: "path",
+        path: new RecordingPath2D(d),
+        paint,
+        transforms,
+      });
+    }
+    return;
+  }
+
+  if (tag === "line") {
+    const x1 = Number.parseFloat(el.getAttribute("x1") ?? "0");
+    const y1 = Number.parseFloat(el.getAttribute("y1") ?? "0");
+    const x2 = Number.parseFloat(el.getAttribute("x2") ?? "0");
+    const y2 = Number.parseFloat(el.getAttribute("y2") ?? "0");
+    if ([x1, y1, x2, y2].every(Number.isFinite)) {
+      pushNode({ kind: "line", x1, y1, x2, y2, paint, transforms });
+    }
+    return;
+  }
+
+  if (tag === "rect") {
+    const x = Number.parseFloat(el.getAttribute("x") ?? "0");
+    const y = Number.parseFloat(el.getAttribute("y") ?? "0");
+    const width = Number.parseFloat(el.getAttribute("width") ?? "0");
+    const height = Number.parseFloat(el.getAttribute("height") ?? "0");
+    const rx = Number.parseFloat(el.getAttribute("rx") ?? "0");
+    const ry = Number.parseFloat(el.getAttribute("ry") ?? String(rx));
+    if ([x, y, width, height].every(Number.isFinite) && width > 0 && height > 0) {
+      pushNode({
+        kind: "rect",
+        x,
+        y,
+        width,
+        height,
+        rx: Number.isFinite(rx) ? rx : 0,
+        ry: Number.isFinite(ry) ? ry : 0,
+        paint,
+        transforms,
+      });
+    }
+    return;
+  }
+
+  if (tag === "circle" || tag === "ellipse") {
+    const cx = Number.parseFloat(el.getAttribute("cx") ?? "0");
+    const cy = Number.parseFloat(el.getAttribute("cy") ?? "0");
+    const rx =
+      tag === "circle"
+        ? Number.parseFloat(el.getAttribute("r") ?? "0")
+        : Number.parseFloat(el.getAttribute("rx") ?? "0");
+    const ry = tag === "circle" ? rx : Number.parseFloat(el.getAttribute("ry") ?? "0");
+    if ([cx, cy, rx, ry].every(Number.isFinite) && rx > 0 && ry > 0) {
+      pushNode({ kind: "ellipse", cx, cy, rx, ry, paint, transforms });
+    }
+    return;
+  }
+
+  if (tag === "polygon" || tag === "polyline") {
+    const p = parsePointsToPath(el.getAttribute("points"), tag === "polygon");
+    if (p) {
+      pushNode({ kind: "path", path: p, paint, transforms });
+    }
+    return;
+  }
+
+  if (tag === "text") {
+    const baseX = Number.parseFloat(el.getAttribute("x") ?? "0");
+    const baseY = Number.parseFloat(el.getAttribute("y") ?? "0");
+    const tspans = el.querySelectorAll("tspan");
+    if (tspans.length > 0) {
+      for (const span of tspans) {
+        const txt = span.textContent?.trim();
+        if (!txt) continue;
+        const spanPaint = inheritPaint(span, paint);
+        const sx = Number.parseFloat(span.getAttribute("x") ?? String(baseX));
+        const sy = Number.parseFloat(span.getAttribute("y") ?? String(baseY));
+        const dx = Number.parseFloat(span.getAttribute("dx") ?? "0");
+        const dy = Number.parseFloat(span.getAttribute("dy") ?? "0");
+        pushNode({
+          kind: "text",
+          text: txt,
+          x: (Number.isFinite(sx) ? sx : baseX) + (Number.isFinite(dx) ? dx : 0),
+          y: (Number.isFinite(sy) ? sy : baseY) + (Number.isFinite(dy) ? dy : 0),
+          paint: spanPaint,
+          transforms,
+        });
+      }
+    } else {
+      const txt = el.textContent?.trim();
+      if (txt && Number.isFinite(baseX) && Number.isFinite(baseY)) {
+        pushNode({ kind: "text", text: txt, x: baseX, y: baseY, paint, transforms });
+      }
+    }
+    return;
+  }
+
+  for (const child of el.children) {
+    collectSvgNodes(child, paint, transforms, ownEventId, chromeNodes, eventNodesMap);
+  }
+}
+
+/**
+ * Engraves a canonical `EditableArrangement` using real `abcjs` and compiles its SVG DOM tree
+ * into native `CanvasIR` vector drawing primitives (`RecordingPath2D`, lines, rects, text)
+ * grouped by stable `EditableEvent.id`. Zero bitmap/SVG `drawImage` rasterization.
+ */
+export function engraveArrangementToCanvasIrVectors(
   arrangement: EditableArrangement,
-  options: {
-    readonly width: number;
-    readonly dark: boolean;
-  },
-): Promise<EngravedScoreSurface> {
+  options: { readonly width: number },
+): EngravedVectorScore {
   const serialized = serializeArrangementToAbcWithMap(arrangement);
   const documentModel = adaptAbc(serialized.abc);
   const cleanAbc = serialized.abc.replace(/^[TC]:.*$/gm, (line) => " ".repeat(line.length));
@@ -76,7 +380,6 @@ export function engraveArrangementToCanvasImage(
   renderBox.style.position = "relative";
   host.appendChild(renderBox);
 
-  const inkColor = options.dark ? "#f4f2ec" : "#1f2421";
   const scale = 1.08;
   const staffWidth = Math.max(360, Math.round(options.width / scale) - 24);
 
@@ -103,6 +406,18 @@ export function engraveArrangementToCanvasImage(
       throw new Error("abcjs did not emit an SVG element.");
     }
 
+    // Stamp canonical event IDs directly onto the SVG groups before vector extraction
+    for (const svgEl of renderBox.querySelectorAll<SVGElement>("[data-written-event-id]")) {
+      const wId = svgEl.dataset.writtenEventId!;
+      const wIdx = documentModel.writtenEvents.findIndex((w) => w.id === wId);
+      const canonicalId =
+        serialized.writtenTokenEventIds[wIdx] ??
+        arrangement.events[Math.min(Math.max(0, wIdx), arrangement.events.length - 1)]?.id;
+      if (canonicalId) {
+        svgEl.setAttribute("data-canonical-event-id", canonicalId);
+      }
+    }
+
     const svgRect = svg.getBoundingClientRect();
     const hostRect = renderBox.getBoundingClientRect();
     const offsetX = svgRect.left - hostRect.left;
@@ -117,9 +432,23 @@ export function engraveArrangementToCanvasImage(
       Math.ceil(svgRect.height || Number(svg.getAttribute("height")) || 180),
     );
 
+    const vbParts = (svg.getAttribute("viewBox") ?? "")
+      .trim()
+      .split(/[\s,]+/)
+      .map((n) => Number.parseFloat(n));
+    const viewBox =
+      vbParts.length === 4 && vbParts.every(Number.isFinite) && vbParts[2]! > 0 && vbParts[3]! > 0
+        ? { x: vbParts[0]!, y: vbParts[1]!, width: vbParts[2]!, height: vbParts[3]! }
+        : { x: 0, y: 0, width, height };
+
+    const chromeNodes: VectorGraphicNode[] = [];
+    const eventNodesMap = new Map<string, VectorGraphicNode[]>();
+    collectSvgNodes(svg, DEFAULT_PAINT, [], null, chromeNodes, eventNodesMap);
+
     const eventById = new Map(arrangement.events.map((ev) => [ev.id, ev]));
-    const noteBoxes: EngravedNoteBox[] = [];
-    const primaryBoxByEventId = new Map<string, EngravedNoteBox>();
+    const eventGroups: EngravedEventVectorGroup[] = [];
+    const primaryGroupByEventId = new Map<string, EngravedEventVectorGroup>();
+    const seenEventIds = new Set<string>();
 
     for (const anchor of anchors) {
       const wIdx = documentModel.writtenEvents.findIndex((w) => w.id === anchor.eventId);
@@ -128,11 +457,12 @@ export function engraveArrangementToCanvasImage(
         arrangement.events[Math.min(Math.max(0, wIdx), arrangement.events.length - 1)]?.id ??
         anchor.eventId;
       const ev = eventById.get(canonicalEventId);
-      if (!ev) continue;
+      if (!ev || seenEventIds.has(ev.id)) continue;
+      seenEventIds.add(ev.id);
 
       const relTop = Math.max(0, anchor.eventBounds.top - offsetY);
       const relHeight = Math.max(20, anchor.eventBounds.height);
-      const box: EngravedNoteBox = {
+      const group: EngravedEventVectorGroup = {
         eventId: ev.id,
         kind: ev.kind,
         midi: ev.midi,
@@ -149,52 +479,262 @@ export function engraveArrangementToCanvasImage(
         ),
         staffTop: Math.max(0, relTop - 6),
         staffBottom: relTop + relHeight + 6,
+        nodes: eventNodesMap.get(ev.id) ?? [],
       };
-      noteBoxes.push(box);
-      if (!primaryBoxByEventId.has(ev.id)) {
-        primaryBoxByEventId.set(ev.id, box);
-      }
+      eventGroups.push(group);
+      primaryGroupByEventId.set(ev.id, group);
     }
 
-    // Clone and normalize SVG for standalone crisp rasterization via Image()
-    const cloned = svg.cloneNode(true) as SVGSVGElement;
-    cloned.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-    cloned.setAttribute("width", String(width));
-    cloned.setAttribute("height", String(height));
-    if (!cloned.getAttribute("viewBox")) {
-      cloned.setAttribute("viewBox", `0 0 ${width} ${height}`);
-    }
-
-    const styleEl = document.createElementNS("http://www.w3.org/2000/svg", "style");
-    styleEl.textContent = `
-      svg { color: ${inkColor}; fill: ${inkColor}; stroke: ${inkColor}; }
-      path, line, rect, polygon, circle, ellipse, text { fill: currentColor; }
-      path[fill="none"], line, .abcjs-staff, .abcjs-bar, .abcjs-ledger { stroke: currentColor; }
-    `;
-    cloned.insertBefore(styleEl, cloned.firstChild);
-
-    const svgXml = new XMLSerializer().serializeToString(cloned);
-    const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgXml)}`;
-
-    return new Promise<EngravedScoreSurface>((resolve, reject) => {
-      const img = new Image();
-      img.decoding = "sync";
-      img.onload = () => {
-        resolve({
-          abc: serialized.abc,
-          width,
-          height,
-          image: img,
-          noteBoxes,
-          primaryBoxByEventId,
-        });
-      };
-      img.onerror = () => {
-        reject(new Error("Failed to rasterize abcjs SVG onto canvas image."));
-      };
-      img.src = dataUrl;
-    });
+    return {
+      abc: serialized.abc,
+      width,
+      height,
+      viewBox,
+      chromeNodes,
+      eventGroups,
+      primaryGroupByEventId,
+    };
   } finally {
     host.remove();
+  }
+}
+
+function resolveColor(raw: string, overrideColor: string): string | null {
+  const lower = raw.trim().toLowerCase();
+  if (!lower || lower === "none" || lower === "transparent") return null;
+  if (lower === "currentcolor" || lower === "#000000" || lower === "#000" || lower === "black") {
+    return overrideColor;
+  }
+  return overrideColor;
+}
+
+function applyTransforms(rec: RecordingContext, transforms: readonly SvgTransformOp[]): void {
+  for (const op of transforms) {
+    if (op.kind === "translate") {
+      rec.translate(op.values[0] ?? 0, op.values[1] ?? 0);
+    } else if (op.kind === "scale") {
+      const sx = op.values[0] ?? 1;
+      const sy = op.values[1] ?? sx;
+      rec.scale(sx, sy);
+    } else if (op.kind === "rotate") {
+      const rad = ((op.values[0] ?? 0) * Math.PI) / 180;
+      if (op.values.length >= 3) {
+        const cx = op.values[1]!;
+        const cy = op.values[2]!;
+        rec.translate(cx, cy);
+        rec.rotate(rad);
+        rec.translate(-cx, -cy);
+      } else {
+        rec.rotate(rad);
+      }
+    } else if (op.kind === "matrix" && op.values.length >= 6) {
+      rec.transform(
+        op.values[0]!,
+        op.values[1]!,
+        op.values[2]!,
+        op.values[3]!,
+        op.values[4]!,
+        op.values[5]!,
+      );
+    }
+  }
+}
+
+function replayVectorNode(rec: RecordingContext, node: VectorGraphicNode, color: string): void {
+  rec.save();
+  if (node.transforms.length > 0) {
+    applyTransforms(rec, node.transforms);
+  }
+  if (node.paint.opacity < 1) {
+    rec.globalAlpha *= node.paint.opacity;
+  }
+
+  const fillCol = resolveColor(node.paint.fill, color);
+  const strokeCol = resolveColor(node.paint.stroke, color);
+
+  if (node.kind === "path") {
+    if (fillCol) {
+      rec.fillStyle = fillCol;
+      rec.fill(node.path);
+    }
+    if (strokeCol) {
+      rec.strokeStyle = strokeCol;
+      rec.lineWidth = Math.max(0.5, node.paint.strokeWidth);
+      rec.stroke(node.path);
+    }
+  } else if (node.kind === "line") {
+    rec.beginPath();
+    rec.moveTo(node.x1, node.y1);
+    rec.lineTo(node.x2, node.y2);
+    rec.strokeStyle = strokeCol ?? color;
+    rec.lineWidth = Math.max(0.75, node.paint.strokeWidth);
+    rec.stroke();
+  } else if (node.kind === "rect") {
+    rec.beginPath();
+    if (node.rx > 0 || node.ry > 0) {
+      rec.roundRect(node.x, node.y, node.width, node.height, Math.max(node.rx, node.ry));
+    } else {
+      rec.rect(node.x, node.y, node.width, node.height);
+    }
+    if (fillCol) {
+      rec.fillStyle = fillCol;
+      rec.fill();
+    }
+    if (strokeCol) {
+      rec.strokeStyle = strokeCol;
+      rec.lineWidth = Math.max(0.5, node.paint.strokeWidth);
+      rec.stroke();
+    }
+  } else if (node.kind === "ellipse") {
+    rec.beginPath();
+    rec.ellipse(node.cx, node.cy, node.rx, node.ry, 0, 0, Math.PI * 2);
+    if (fillCol) {
+      rec.fillStyle = fillCol;
+      rec.fill();
+    }
+    if (strokeCol) {
+      rec.strokeStyle = strokeCol;
+      rec.lineWidth = Math.max(0.5, node.paint.strokeWidth);
+      rec.stroke();
+    }
+  } else if (node.kind === "text") {
+    rec.font = `${node.paint.fontStyle} ${node.paint.fontWeight} ${node.paint.fontSize}px ${node.paint.fontFamily}`;
+    rec.textAlign =
+      node.paint.textAnchor === "middle"
+        ? "center"
+        : node.paint.textAnchor === "end"
+          ? "right"
+          : "left";
+    rec.fillStyle = fillCol ?? color;
+    rec.fillText(node.text, node.x, node.y);
+  }
+
+  rec.restore();
+}
+
+export interface DrawEngravedVectorScoreOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly inkColor: string;
+  readonly accentColor: string;
+  readonly playingColor: string;
+  readonly warnColor: string;
+  readonly dark: boolean;
+  readonly selectedEventIds: ReadonlySet<string>;
+  readonly outOfRangeEventIds: ReadonlySet<string>;
+  readonly playingEventId?: string;
+  readonly dragPreview?: { readonly eventId: string; readonly deltaSteps: number } | null;
+}
+
+/**
+ * Replays an `EngravedVectorScore` directly into a `CanvasIR` `RecordingContext` as native
+ * vector primitives, placing each note/rest inside its own interactive `canvas-note:<id>` group.
+ */
+export function drawEngravedVectorScoreToCanvasIr(
+  rec: RecordingContext,
+  score: EngravedVectorScore,
+  opts: DrawEngravedVectorScoreOptions,
+): void {
+  const scaleX = score.width / Math.max(1, score.viewBox.width);
+  const scaleY = score.height / Math.max(1, score.viewBox.height);
+
+  // 1. Staff lines, clefs, key/time signatures, barlines, beams, ties, tempo text
+  rec.save();
+  rec.translate(opts.x, opts.y);
+  rec.scale(scaleX, scaleY);
+  rec.translate(-score.viewBox.x, -score.viewBox.y);
+  rec.beginGroup({ id: "abc-score-chrome", meta: { hit: false, role: "presentation" } });
+  for (const node of score.chromeNodes) {
+    replayVectorNode(rec, node, opts.inkColor);
+  }
+  rec.endGroup();
+  rec.restore();
+
+  // 2. Each canonical note / rest as its own interactive CanvasIR vector group
+  for (const group of score.eventGroups) {
+    const isPlaying = opts.playingEventId === group.eventId;
+    const isSelected = opts.selectedEventIds.has(group.eventId);
+    const isOutOfRange = opts.outOfRangeEventIds.has(group.eventId);
+    const isDragging =
+      opts.dragPreview?.eventId === group.eventId && opts.dragPreview.deltaSteps !== 0;
+
+    const glyphColor = isPlaying
+      ? opts.playingColor
+      : isSelected
+        ? opts.accentColor
+        : isOutOfRange
+          ? opts.warnColor
+          : opts.inkColor;
+
+    rec.beginGroup({
+      id: `canvas-note:${group.eventId}`,
+      meta: {
+        role: "button",
+        label:
+          group.kind === "note" && group.midi !== undefined
+            ? `Note ${noteName(group.midi)}`
+            : "Rest",
+        eventId: group.eventId,
+        pitchMidi: group.midi ?? null,
+      },
+    });
+
+    // Subtle selection / active playing halo in logical score coordinates
+    const bx = opts.x + group.x - 4;
+    const by = opts.y + group.y - 4;
+    const bw = group.width + 8;
+    const bh = group.height + 8;
+
+    rec.beginPath();
+    rec.roundRect(bx, by, bw, bh, 6);
+    if (isPlaying) {
+      rec.fillStyle = opts.dark ? "rgba(74, 222, 128, 0.22)" : "rgba(21, 128, 61, 0.14)";
+      rec.fill();
+      rec.strokeStyle = opts.playingColor;
+      rec.lineWidth = 1.8;
+      rec.stroke();
+    } else if (isSelected) {
+      rec.fillStyle = opts.dark ? "rgba(142, 192, 255, 0.18)" : "rgba(27, 82, 147, 0.11)";
+      rec.fill();
+      rec.strokeStyle = opts.accentColor;
+      rec.lineWidth = 1.8;
+      rec.stroke();
+    } else if (isOutOfRange) {
+      rec.fillStyle = opts.dark ? "rgba(251, 146, 60, 0.16)" : "rgba(194, 65, 12, 0.1)";
+      rec.fill();
+      rec.strokeStyle = opts.warnColor;
+      rec.lineWidth = 1.3;
+      rec.stroke();
+    } else {
+      // Minimal hit padding around thin stems/noteheads for effortless clicking
+      rec.fillStyle = "rgba(0, 0, 0, 0.001)";
+      rec.fill();
+    }
+
+    // Replay the actual abcjs vector notehead / stem / accidental / flag commands directly!
+    const dragSteps = isDragging ? (opts.dragPreview?.deltaSteps ?? 0) : 0;
+    rec.save();
+    rec.translate(opts.x, opts.y - dragSteps * 5);
+    rec.scale(scaleX, scaleY);
+    rec.translate(-score.viewBox.x, -score.viewBox.y);
+    for (const node of group.nodes) {
+      replayVectorNode(rec, node, glyphColor);
+    }
+    rec.restore();
+
+    // Live vertical drag step readout
+    if (isDragging) {
+      rec.font = "700 11px Inter, ui-sans-serif, system-ui, sans-serif";
+      rec.fillStyle = opts.accentColor;
+      rec.textAlign = "center";
+      rec.fillText(
+        `${dragSteps > 0 ? "+" : ""}${dragSteps} step`,
+        opts.x + group.x + group.width / 2,
+        opts.y + group.y - dragSteps * 5 - 8,
+      );
+      rec.textAlign = "start";
+    }
+
+    rec.endGroup();
   }
 }

@@ -25,8 +25,13 @@ import {
 } from "../../src/instruments/instrumentProfiles";
 import { createEditableArrangementFromCandidate } from "../../src/score-editor/EditableArrangement";
 import { importMidi } from "../../src/score-import/core";
+import {
+  drawEngravedVectorScoreToCanvasIr,
+  parseSvgTransformList,
+  type EngravedVectorScore,
+} from "../../src/canvas-workbench/abcCanvasEngraver";
 import { parseDocument, serializeDocument } from "../../src/vendor/ml-collab-codec/index";
-import { RecordingContext, Scene } from "../../src/vendor/canvas-ir/index";
+import { RecordingContext, RecordingPath2D, Scene } from "../../src/vendor/canvas-ir/index";
 
 async function createSampleEditorProject(pitches = [60, 62, 64, 67], durationTicks = 480) {
   const midi = new Midi();
@@ -243,5 +248,103 @@ describe("Improvisation Scale Explorer & Constraint Cards", () => {
 
     const lyraRec = getRecommendedInstrumentScale("pontic-lyra");
     expect(lyraRec.scaleId).toBe("hijaz-klezmer");
+  });
+});
+
+describe("Native CanvasIR Vector ABC Engraving", () => {
+  test("parses SVG transforms and replays vector score into interactive CanvasIR groups with zero image ops", () => {
+    const ops = parseSvgTransformList("translate(12, 24) scale(1.5, 2) rotate(15)");
+    expect(ops).toEqual([
+      { kind: "translate", values: [12, 24] },
+      { kind: "scale", values: [1.5, 2] },
+      { kind: "rotate", values: [15] },
+    ]);
+
+    const fakeScore: EngravedVectorScore = {
+      abc: "X:1\nK:C\nC4|",
+      width: 400,
+      height: 120,
+      viewBox: { x: 0, y: 0, width: 400, height: 120 },
+      chromeNodes: [
+        {
+          kind: "line",
+          x1: 10,
+          y1: 40,
+          x2: 390,
+          y2: 40,
+          paint: {
+            fill: "none",
+            stroke: "currentColor",
+            strokeWidth: 1,
+            opacity: 1,
+            fontFamily: "Georgia, serif",
+            fontSize: 14,
+            fontWeight: "400",
+            fontStyle: "normal",
+            textAnchor: "start",
+          },
+          transforms: [],
+        },
+      ],
+      eventGroups: [
+        {
+          eventId: "ev-1",
+          kind: "note",
+          midi: 60,
+          startTick: 0,
+          durationTick: 960,
+          x: 60,
+          y: 30,
+          width: 16,
+          height: 32,
+          noteheadY: 56,
+          staffTop: 24,
+          staffBottom: 68,
+          nodes: [
+            {
+              kind: "path",
+              path: new RecordingPath2D("M 60 56 C 60 52 72 52 72 56 C 72 60 60 60 60 56 Z"),
+              paint: {
+                fill: "currentColor",
+                stroke: "none",
+                strokeWidth: 1,
+                opacity: 1,
+                fontFamily: "Georgia, serif",
+                fontSize: 14,
+                fontWeight: "400",
+                fontStyle: "normal",
+                textAnchor: "start",
+              },
+              transforms: [],
+            },
+          ],
+        },
+      ],
+      primaryGroupByEventId: new Map(),
+    };
+
+    const rc = new RecordingContext();
+    drawEngravedVectorScoreToCanvasIr(rc, fakeScore, {
+      x: 20,
+      y: 10,
+      inkColor: "#1f2421",
+      accentColor: "#1b5293",
+      playingColor: "#15803d",
+      warnColor: "#c2410c",
+      dark: false,
+      selectedEventIds: new Set(["ev-1"]),
+      outOfRangeEventIds: new Set(),
+    });
+
+    const doc = rc.getDocument();
+    expect(doc.ops.some((op) => op.kind === "image")).toBe(false);
+    expect(doc.ops.some((op) => op.kind === "fill")).toBe(true);
+    expect(doc.ops.some((op) => op.kind === "stroke")).toBe(true);
+
+    const scene = new Scene(doc);
+    const noteGroup = scene.getGroup("canvas-note:ev-1");
+    expect(noteGroup).toBeDefined();
+    expect(noteGroup?.meta?.role).toBe("button");
+    expect(noteGroup?.meta?.pitchMidi).toBe(60);
   });
 });

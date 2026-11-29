@@ -19,10 +19,11 @@ import {
   type EditableEvent,
 } from "../score-editor/editorTypes";
 import {
-  engraveArrangementToCanvasImage,
+  drawEngravedVectorScoreToCanvasIr,
+  engraveArrangementToCanvasIrVectors,
   findActiveEventAtBeat,
-  type EngravedNoteBox,
-  type EngravedScoreSurface,
+  type EngravedEventVectorGroup,
+  type EngravedVectorScore,
 } from "./abcCanvasEngraver";
 
 export interface CanvasStudioBoardProps {
@@ -63,12 +64,10 @@ export function CanvasStudioBoard({
   onExecuteCommand,
   onAuditionNote,
 }: CanvasStudioBoardProps) {
-  const [engraved, setEngraved] = useState<EngravedScoreSurface | null>(null);
   const [dragPreview, setDragPreview] = useState<{
     eventId: string;
     deltaSteps: number;
   } | null>(null);
-  const scoreImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
 
   const activeInstrument = useMemo(
     () => getPortableInstrumentProfile(instrumentId),
@@ -104,27 +103,16 @@ export function CanvasStudioBoard({
     [activeInstrument, visualizedMidi],
   );
 
-  // Engrave real abcjs score to crisp vector image whenever arrangement or theme changes
-  useEffect(() => {
-    let cancelled = false;
-    void engraveArrangementToCanvasImage(arrangement, {
-      width: CARD_WIDTH - 28,
-      dark,
-    })
-      .then((surface) => {
-        if (!cancelled) {
-          scoreImagesRef.current.clear();
-          scoreImagesRef.current.set(surface.image.src, surface.image);
-          setEngraved(surface);
-        }
-      })
-      .catch(() => {
-        // Keep previous surface on transient engraving error
+  // Compile real abcjs SVG directly into native CanvasIR vector commands grouped by event ID
+  const engraved: EngravedVectorScore | null = useMemo(() => {
+    try {
+      return engraveArrangementToCanvasIrVectors(arrangement, {
+        width: CARD_WIDTH - 28,
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [arrangement, dark]);
+    } catch {
+      return null;
+    }
+  }, [arrangement]);
 
   const callbacksRef = useRef({
     arrangement,
@@ -152,10 +140,7 @@ export function CanvasStudioBoard({
         accent: dark ? "#8ec0ff" : "#1b5293",
         hover: "#f59e0b",
       }),
-      renderer: () => ({
-        background: dark ? "#161817" : "#f3f1ec",
-        images: (src: string) => scoreImagesRef.current.get(src) ?? null,
-      }),
+      renderer: () => ({ background: dark ? "#161817" : "#f3f1ec" }),
       snap: () => snapSettings(snapRef.current),
       hooks: {
         grab: (e) => {
@@ -292,95 +277,29 @@ export function CanvasStudioBoard({
           mutedCol,
         });
 
-        const imgX = CARD_X + 14;
-        const imgY = SCORE_CARD_Y + TITLE_BAR_H + 10;
+        const scoreX = CARD_X + 14;
+        const scoreY = SCORE_CARD_Y + TITLE_BAR_H + 10;
 
         if (engraved) {
-          // Real publication-quality abcjs SVG rendered onto canvas
-          rec.drawImage(engraved.image, imgX, imgY, engraved.width, engraved.height);
-
-          const selectedSet = new Set(selectedEventIds);
-
-          // Interactive note/rest hitboxes mapped 1:1 to canonical EditableEvent IDs
-          for (const box of engraved.noteBoxes) {
-            const isSelected = selectedSet.has(box.eventId);
-            const isActivePlaying = playingEvent?.id === box.eventId;
-            const isOutOfRange = outOfRangeEventIds.has(box.eventId);
-            const bx = imgX + box.x - 4;
-            const by = imgY + box.y - 4;
-            const bw = box.width + 8;
-            const bh = box.height + 8;
-
-            rec.beginGroup({
-              id: `canvas-note:${box.eventId}`,
-              meta: {
-                role: "button",
-                label:
-                  box.kind === "note" && box.midi !== undefined
-                    ? `Note ${noteName(box.midi)}`
-                    : "Rest",
-                eventId: box.eventId,
-              },
-            });
-
-            // Hit area + subtle visual state
-            rec.beginPath();
-            rec.roundRect(bx, by, bw, bh, 6);
-            if (isActivePlaying) {
-              rec.fillStyle = dark ? "rgba(74, 222, 128, 0.24)" : "rgba(21, 128, 61, 0.16)";
-              rec.fill();
-              rec.strokeStyle = playingCol;
-              rec.lineWidth = 2;
-              rec.stroke();
-            } else if (isSelected) {
-              rec.fillStyle = dark ? "rgba(142, 192, 255, 0.22)" : "rgba(27, 82, 147, 0.13)";
-              rec.fill();
-              rec.strokeStyle = accentCol;
-              rec.lineWidth = 2;
-              rec.stroke();
-            } else if (isOutOfRange) {
-              rec.fillStyle = dark ? "rgba(251, 146, 60, 0.16)" : "rgba(194, 65, 12, 0.1)";
-              rec.fill();
-              rec.strokeStyle = warnCol;
-              rec.lineWidth = 1.4;
-              rec.stroke();
-            } else {
-              // Transparent hit target so every engraved note is effortlessly clickable/draggable
-              rec.fillStyle = "rgba(0, 0, 0, 0.001)";
-              rec.fill();
-            }
-
-            // Live drag-pitch preview indicator
-            if (
-              dragPreview &&
-              dragPreview.eventId === box.eventId &&
-              dragPreview.deltaSteps !== 0
-            ) {
-              const ghostY = imgY + box.noteheadY - dragPreview.deltaSteps * 5;
-              rec.beginPath();
-              rec.ellipse(imgX + box.x + box.width / 2, ghostY, 7, 5, -0.2, 0, Math.PI * 2);
-              rec.fillStyle = accentCol;
-              rec.fill();
-              rec.font = `700 11px ${FONT}`;
-              rec.fillStyle = accentCol;
-              rec.textAlign = "center";
-              rec.fillText(
-                `${dragPreview.deltaSteps > 0 ? "+" : ""}${dragPreview.deltaSteps} step`,
-                imgX + box.x + box.width / 2,
-                ghostY - 11,
-              );
-              rec.textAlign = "start";
-            }
-
-            rec.endGroup();
-          }
+          drawEngravedVectorScoreToCanvasIr(rec, engraved, {
+            x: scoreX,
+            y: scoreY,
+            inkColor: textCol,
+            accentColor: accentCol,
+            playingColor: playingCol,
+            warnColor: warnCol,
+            dark,
+            selectedEventIds: new Set(selectedEventIds),
+            outOfRangeEventIds,
+            playingEventId: playingEvent?.id,
+            dragPreview,
+          });
 
           // Smooth live playhead sweeping across the exact engraved system
           if (playheadBeat !== undefined && playingEvent) {
-            const activeBox: EngravedNoteBox | undefined = engraved.primaryBoxByEventId.get(
-              playingEvent.id,
-            );
-            if (activeBox) {
+            const activeGroup: EngravedEventVectorGroup | undefined =
+              engraved.primaryGroupByEventId.get(playingEvent.id);
+            if (activeGroup) {
               const tick = playheadBeat * CANONICAL_PPQ;
               const ratio = Math.max(
                 0,
@@ -389,9 +308,9 @@ export function CanvasStudioBoard({
                   (tick - playingEvent.startTick) / Math.max(1, playingEvent.durationTick),
                 ),
               );
-              const px = imgX + activeBox.x + activeBox.width * ratio;
-              const pyTop = imgY + activeBox.staffTop - 10;
-              const pyBottom = imgY + activeBox.staffBottom + 10;
+              const px = scoreX + activeGroup.x + activeGroup.width * ratio;
+              const pyTop = scoreY + activeGroup.staffTop - 10;
+              const pyBottom = scoreY + activeGroup.staffBottom + 10;
 
               rec.beginPath();
               rec.moveTo(px, pyTop);
@@ -409,7 +328,7 @@ export function CanvasStudioBoard({
         } else {
           rec.font = `500 13px ${FONT}`;
           rec.fillStyle = mutedCol;
-          rec.fillText("Engraving score with abcjs…", imgX + 12, imgY + 42);
+          rec.fillText("Engraving score with abcjs…", scoreX + 12, scoreY + 42);
         }
       },
       { role: "region", label: "Engraved Score Canvas", cardId: "card-score" },
