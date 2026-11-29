@@ -2,11 +2,7 @@ import { Midi } from "@tonejs/midi";
 import type { Melody, MelodyEvent } from "../music/melody";
 import { CANONICAL_PPQ, stableStringify } from "../score-import/core";
 import { deterministicSettingsHash, writtenPitchFromMidiAndPolicy } from "./EditableArrangement";
-import type {
-  EditableArrangement,
-  EditableArrangementProject,
-  EditableEvent,
-} from "./editorTypes";
+import type { EditableArrangement, EditableArrangementProject, EditableEvent } from "./editorTypes";
 import { measureTicksForMeter } from "./validation";
 
 export interface SerializedSegment {
@@ -187,7 +183,11 @@ export function editableArrangementToMelody(
       .map((e, idx) => (idSet.has(e.id) ? idx : -1))
       .filter((i) => i >= 0);
     if (indices.length > 0) {
-      sourceEvents = sourceEvents.slice(indices[0]!, indices.at(-1)! + 1);
+      const firstIdx = indices[0];
+      const lastIdx = indices[indices.length - 1];
+      if (firstIdx !== undefined && lastIdx !== undefined) {
+        sourceEvents = sourceEvents.slice(firstIdx, lastIdx + 1);
+      }
     }
   } else if (fromEventId) {
     const startIdx = sourceEvents.findIndex((e) => e.id === fromEventId);
@@ -402,7 +402,9 @@ export function serializeArrangementToMusicXml(arrangement: EditableArrangement)
           if (seg.kind === "rest") {
             return `<note><rest/><duration>${seg.durationTick}</duration><voice>1</voice><type>${type}</type>${dotXml}</note>`;
           }
-          const w = seg.writtenPitch ?? writtenPitchFromMidiAndPolicy(seg.midi ?? 60, arrangement.key.prefer);
+          const w =
+            seg.writtenPitch ??
+            writtenPitchFromMidiAndPolicy(seg.midi ?? 60, arrangement.key.prefer);
           const alterXml =
             w.accidental === "sharp"
               ? "<alter>1</alter>"

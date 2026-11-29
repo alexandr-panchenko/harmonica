@@ -16,7 +16,22 @@
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "jsx": "react-jsx",
-    "noUncheckedIndexedAccess": true
+    "noUncheckedIndexedAccess": true,
+    "paths": {
+      "canvas-ir": ["./src/vendor/canvas-ir/index.ts"],
+      "@canvas-ir/text": ["./src/vendor/canvas-ir-text/index.ts"],
+      "@canvas-ir/toolkit": ["./src/vendor/canvas-ir-toolkit/index.ts"],
+      "@canvas-ir/toolkit/react": ["./src/vendor/canvas-ir-toolkit/react.ts"],
+      "ml-collab-codec": ["./src/vendor/ml-collab-codec/index.ts"]
+    }
   },
-  "include": ["src", "tests", "scripts", "vite.config.ts", "playwright.config.ts"]
+  "include": [
+    "src",
+    "tests",
+    "scripts",
+    "tools",
+    "vite.config.ts",
+    "playwright.config.ts",
+    "playwright.production.config.ts"
+  ]
 }

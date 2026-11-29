@@ -54,10 +54,7 @@ describe("Layer 2: ml-collab-codec <project> tagged artifact & OT rebase", () =>
       "kalimba-17c",
       DEFAULT_BOARD_CARDS,
       DEFAULT_BOARD_CONNECTORS,
-      [
-        "Morning light across the valley",
-        "Silver tines ring clear and bright",
-      ],
+      ["Morning light across the valley", "Silver tines ring clear and bright"],
     );
 
     const serialized = serializeDocument(collabModel, PORTABLE_INSTRUMENTS_SCHEMA);
@@ -77,8 +74,8 @@ describe("Layer 2: ml-collab-codec <project> tagged artifact & OT rebase", () =>
 
     const roundTripped = collabModelToArrangement(parsed.value, editorProject.arrangement.id);
     expect(roundTripped.arrangement.events.length).toBe(editorProject.arrangement.events.length);
-    expect(roundTripped.arrangement.events[0]!.midi!).toBe(
-      editorProject.arrangement.events[0]!.midi!,
+    expect(roundTripped.arrangement.events[0]?.midi ?? 0).toBe(
+      editorProject.arrangement.events[0]?.midi ?? -1,
     );
     expect(roundTripped.lyrics.length).toBe(2);
   });
@@ -122,7 +119,7 @@ describe("Layer 2: ml-collab-codec <project> tagged artifact & OT rebase", () =>
   });
 });
 
-describe("Multi-Instrument Physical Profiles & CanvasIR 2D Scene", () => {
+describe("Multi-Instrument Physical Profiles & @canvas-ir/toolkit Scene", () => {
   test("provides physical layouts for 12/10-hole Harmonica, 17-tine Kalimba, Melodica, MIDI Keyboard, and fretless Pontic Lyra", () => {
     expect(PORTABLE_INSTRUMENTS.length).toBe(6);
 
@@ -140,19 +137,24 @@ describe("Multi-Instrument Physical Profiles & CanvasIR 2D Scene", () => {
     expect(lyraPlacement!.stringIndex).toBeGreaterThanOrEqual(0);
   });
 
-  test("renders all portable instruments into CanvasIR RecordingContext and builds queryable Scene with hit regions", () => {
+  test("renders all portable instruments via @canvas-ir/toolkit fillFitted & pressable ComponentSpec and routes toolkit connectors", async () => {
+    const { Viewport, drawArrow, fromMeta, route, snapControls, snapSettings, toMeta } =
+      await import("@canvas-ir/toolkit");
+    const { createPortableInstrumentComponentSpec } =
+      await import("../../src/instruments/instrumentCanvasRenderer");
+
+    const measureText = (text: string) => ({
+      width: text.length * 7,
+      actualBoundingBoxLeft: 0,
+      actualBoundingBoxRight: text.length * 7,
+      actualBoundingBoxAscent: 9,
+      actualBoundingBoxDescent: 3,
+      fontBoundingBoxAscent: 11,
+      fontBoundingBoxDescent: 4,
+    });
+
     for (const instrument of PORTABLE_INSTRUMENTS) {
-      const rc = new RecordingContext({
-        measureText: (text) => ({
-          width: text.length * 7,
-          actualBoundingBoxLeft: 0,
-          actualBoundingBoxRight: text.length * 7,
-          actualBoundingBoxAscent: 9,
-          actualBoundingBoxDescent: 3,
-          fontBoundingBoxAscent: 11,
-          fontBoundingBoxDescent: 4,
-        }),
-      });
+      const rc = new RecordingContext({ measureText });
       drawPortableInstrumentToCanvasIr(rc, {
         profile: instrument,
         x: 0,
@@ -167,7 +169,59 @@ describe("Multi-Instrument Physical Profiles & CanvasIR 2D Scene", () => {
       });
       const scene = new Scene(rc.getDocument());
       expect(scene.document.ops.length).toBeGreaterThan(0);
+
+      // Verify @canvas-ir/toolkit pressable ComponentSpec creation
+      let pressedMidi = 0;
+      const spec = createPortableInstrumentComponentSpec(
+        `comp-${instrument.id}`,
+        {
+          profile: instrument,
+          x: 0,
+          y: 0,
+          width: 480,
+          height: 220,
+          targetMidi: 64,
+        },
+        (m) => {
+          pressedMidi = m;
+        },
+      );
+      expect(spec.id).toBe(`comp-${instrument.id}`);
+      expect(spec.state.targetMidi).toBe(64);
+      expect(pressedMidi).toBe(0);
     }
+
+    // Verify @canvas-ir/toolkit Viewport, snapSettings, and connector routing
+    const vp = new Viewport({ zoom: 1, x: 20, y: 10 }, { minZoom: 0.45, maxZoom: 2.4 });
+    vp.zoomAt(1.5, { x: 200, y: 150 });
+    expect(vp.zoom).toBe(1.5);
+
+    const snap = snapSettings(snapControls());
+    expect(snap.on).toBe(true);
+    expect(snap.kinds.length).toBeGreaterThan(0);
+
+    const conn = {
+      kind: "arrow" as const,
+      from: { key: "board:card-source", x: 0, y: 0 },
+      to: { key: "board:card-score", x: 0, y: 0 },
+      bend: 0.1,
+      color: "#1b5293",
+      seed: 42,
+      word: "melody",
+      style: { look: "clean" as const, path: "curve" as const, dash: [5, 4] },
+    };
+    const boxes: Record<string, { x: number; y: number; width: number; height: number }> = {
+      "board:card-source": { x: 20, y: 20, width: 320, height: 240 },
+      "board:card-score": { x: 400, y: 20, width: 520, height: 240 },
+    };
+    const routed = route(conn, (k) => boxes[k] ?? null);
+    expect(routed.from.x).toBeGreaterThan(340);
+    expect(routed.to.x).toBeLessThan(400);
+
+    const arrowCtx = new RecordingContext({ measureText });
+    drawArrow(arrowCtx, routed.from, routed.to, conn, routed.across);
+    expect(arrowCtx.getDocument().ops.length).toBeGreaterThan(2);
+    expect(fromMeta({ connector: toMeta(conn) })?.word).toBe("melody");
   });
 });
 

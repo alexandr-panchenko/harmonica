@@ -20,11 +20,15 @@ describe("production abcjs boundary", () => {
 
   test("applies key signatures and explicit sharp, flat, and natural spelling", () => {
     const document = adaptAbc(STAFF_FIXTURES[0]!.abc);
-    const spelled = document.writtenEvents.filter((event) => event.writtenPitch?.accidental).map((event) => event.writtenPitch!.accidental);
+    const spelled = document.writtenEvents
+      .filter((event) => event.writtenPitch?.accidental)
+      .map((event) => event.writtenPitch!.accidental);
     expect(spelled).toContain("sharp");
     expect(spelled).toContain("flat");
     expect(spelled).toContain("natural");
-    const keySignatureF = document.writtenEvents.find((event) => event.writtenPitch?.step === "F" && !event.writtenPitch.accidental);
+    const keySignatureF = document.writtenEvents.find(
+      (event) => event.writtenPitch?.step === "F" && !event.writtenPitch.accidental,
+    );
     expect(keySignatureF?.midi && keySignatureF.midi % 12).toBe(6);
   });
 
@@ -38,7 +42,12 @@ describe("production abcjs boundary", () => {
 
   test("applies engraved tuplet timing to canonical events", () => {
     const document = adaptAbc("X:9\nM:4/4\nL:1/16\nK:C\n(3C2 D2 E2 z12 |");
-    expect(document.writtenEvents.map((event) => event.durationBeats)).toEqual([1/3, 1/3, 1/3, 3]);
+    expect(document.writtenEvents.map((event) => event.durationBeats)).toEqual([
+      1 / 3,
+      1 / 3,
+      1 / 3,
+      3,
+    ]);
     expect(document.totalBeats).toBe(4);
   });
 });

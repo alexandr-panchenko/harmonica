@@ -1,6 +1,11 @@
 import abcjs from "abcjs";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { adaptAbc, bindAbcRender, extendStaffLines, type RenderAnchor } from "../notation/abc/AbcAdapter";
+import {
+  adaptAbc,
+  bindAbcRender,
+  extendStaffLines,
+  type RenderAnchor,
+} from "../notation/abc/AbcAdapter";
 import { formatWrittenPitch, moveWrittenPitchDiatonically } from "./EditableArrangement";
 import { CANONICAL_PPQ, type EditableArrangement, type EditableEvent } from "./editorTypes";
 import { serializeArrangementToAbcWithMap } from "./serialization";
@@ -132,7 +137,8 @@ export function EditorNotationStage({
 
   // Deduplicate anchors by canonicalEventId (prefer first segment of barline-split notes for primary selection/drag hit target)
   const primaryAnchors = anchors.filter(
-    (anchor, idx, arr) => arr.findIndex((a) => a.canonicalEventId === anchor.canonicalEventId) === idx,
+    (anchor, idx, arr) =>
+      arr.findIndex((a) => a.canonicalEventId === anchor.canonicalEventId) === idx,
   );
 
   const eventById = new Map<string, EditableEvent>(arrangement.events.map((e) => [e.id, e]));
@@ -186,9 +192,13 @@ export function EditorNotationStage({
                 ev.kind === "note" ? formatWrittenPitch(ev.writtenPitch, ev.midi) : "Rest";
               const isDraggingThis = dragPreview?.eventId === ev.id;
               const previewPitchLabel =
-                isDraggingThis && ev.kind === "note" && ev.writtenPitch && dragPreview.deltaSteps !== 0
+                isDraggingThis &&
+                ev.kind === "note" &&
+                ev.writtenPitch &&
+                dragPreview.deltaSteps !== 0
                   ? formatWrittenPitch(
-                      moveWrittenPitchDiatonically(ev.writtenPitch, dragPreview.deltaSteps).writtenPitch,
+                      moveWrittenPitchDiatonically(ev.writtenPitch, dragPreview.deltaSteps)
+                        .writtenPitch,
                     )
                   : null;
 

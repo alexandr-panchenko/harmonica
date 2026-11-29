@@ -50,7 +50,8 @@ export function ScoreImportWorkbench() {
   const [editorProject, setEditorProject] = useState<EditableArrangementProject>();
   const historyRef = useRef<EditorCommandHistory | null>(null);
   const collabDocRef = useRef<CollabProjectDocument | null>(null);
-  const [canvasInstrumentId, setCanvasInstrumentId] = useState<PortableInstrumentId>("harmonica-12-c");
+  const [canvasInstrumentId, setCanvasInstrumentId] =
+    useState<PortableInstrumentId>("harmonica-12-c");
   const [, setRevisionTick] = useState(0);
   const [profileId, setProfileId] = useState(
     () => localStorage.getItem("harmonica-profile") ?? STANDARD_C12.id,
@@ -71,7 +72,10 @@ export function ScoreImportWorkbench() {
 
   const [canvasSelectedEventIds, setCanvasSelectedEventIds] = useState<string[]>([]);
 
-  const syncCollabFromEditor = (nextEditor: EditableArrangementProject, lyricsLines?: readonly string[]) => {
+  const syncCollabFromEditor = (
+    nextEditor: EditableArrangementProject,
+    lyricsLines?: readonly string[],
+  ) => {
     if (!collabDocRef.current) {
       collabDocRef.current = new CollabProjectDocument(nextEditor, canvasInstrumentId, lyricsLines);
     } else {
@@ -79,15 +83,23 @@ export function ScoreImportWorkbench() {
     }
   };
 
-  const loadImportedProject = (imported: Project, lyricsLines?: readonly string[], jumpToCanvas = false) => {
+  const loadImportedProject = (
+    imported: Project,
+    lyricsLines?: readonly string[],
+    jumpToCanvas = false,
+  ) => {
     setProject(imported);
-    const firstCand = imported.candidates.find((c) => c.id === imported.selectedCandidateId) ?? imported.candidates[0];
+    const firstCand =
+      imported.candidates.find((c) => c.id === imported.selectedCandidateId) ??
+      imported.candidates[0];
     setSelectedCandidateId(firstCand?.id ?? "");
     if (firstCand) {
       const draft = createEditableArrangementFromCandidate(imported, firstCand.id);
       historyRef.current = new EditorCommandHistory(draft);
       setEditorProject(draft);
-      setCanvasSelectedEventIds(draft.arrangement.events[0] ? [draft.arrangement.events[0].id] : []);
+      setCanvasSelectedEventIds(
+        draft.arrangement.events[0] ? [draft.arrangement.events[0].id] : [],
+      );
       collabDocRef.current = new CollabProjectDocument(draft, canvasInstrumentId, lyricsLines);
       setStage(jumpToCanvas ? "canvas" : "extract");
     } else {
@@ -153,7 +165,10 @@ export function ScoreImportWorkbench() {
     });
   };
 
-  const startEditingCandidate = (targetCandidate?: Candidate, nextStage: "edit" | "canvas" = "edit") => {
+  const startEditingCandidate = (
+    targetCandidate?: Candidate,
+    nextStage: "edit" | "canvas" = "edit",
+  ) => {
     const chosen = targetCandidate ?? candidate;
     if (!project || !chosen) return;
     player.stopReferencePlayback();
@@ -248,17 +263,11 @@ export function ScoreImportWorkbench() {
   };
 
   const activeValidation = useMemo(
-    () =>
-      editorProject
-        ? validateArrangement(editorProject.arrangement, profileId)
-        : undefined,
+    () => (editorProject ? validateArrangement(editorProject.arrangement, profileId) : undefined),
     [editorProject, profileId],
   );
   const activeRange = useMemo(
-    () =>
-      editorProject
-        ? analyzeHarmonicaRange(editorProject.arrangement, profileId)
-        : undefined,
+    () => (editorProject ? analyzeHarmonicaRange(editorProject.arrangement, profileId) : undefined),
     [editorProject, profileId],
   );
   const activeDiff = useMemo(
@@ -284,7 +293,12 @@ export function ScoreImportWorkbench() {
       editorProject?.arrangement.title ??
       project?.provenance.fileName.replace(/\.[^.]+$/, "") ??
       "arrangement";
-    return raw.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-|-$/g, "") || "arrangement";
+    return (
+      raw
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, "-")
+        .replace(/^-|-$/g, "") || "arrangement"
+    );
   }, [editorProject?.arrangement.title, project?.provenance.fileName]);
 
   return (
@@ -392,7 +406,9 @@ export function ScoreImportWorkbench() {
 
             <div className="import-drop">
               <label>
-                <b>{busy ? "Processing file…" : "Choose or drop a score or saved editor project"}</b>
+                <b>
+                  {busy ? "Processing file…" : "Choose or drop a score or saved editor project"}
+                </b>
                 <span>
                   Supported: .mid · .midi · .musicxml · .xml · .mxl · 16-bit PCM .wav ·
                   .harmonica-project.json
@@ -409,8 +425,8 @@ export function ScoreImportWorkbench() {
             {project && (
               <div className="existing-import-bar">
                 <span>
-                  Loaded source: <b>{project.provenance.fileName}</b> ({project.sourceSummary.format} ·{" "}
-                  {project.candidates.length} candidate(s))
+                  Loaded source: <b>{project.provenance.fileName}</b> (
+                  {project.sourceSummary.format} · {project.candidates.length} candidate(s))
                 </span>
                 <div className="toolbar-btn-row">
                   <button type="button" onClick={() => setStage("extract")}>
@@ -451,8 +467,9 @@ export function ScoreImportWorkbench() {
                 <span className="eyebrow">Source inventory</span>
                 <h2>{project.provenance.fileName}</h2>
                 <p>
-                  {project.sourceSummary.format} · {(project.provenance.byteLength / 1024).toFixed(1)} KB ·
-                  SHA-256 <code>{project.provenance.sha256.slice(0, 16)}…</code>
+                  {project.sourceSummary.format} ·{" "}
+                  {(project.provenance.byteLength / 1024).toFixed(1)} KB · SHA-256{" "}
+                  <code>{project.provenance.sha256.slice(0, 16)}…</code>
                 </p>
               </div>
               <div className="extract-primary-actions">
@@ -473,7 +490,9 @@ export function ScoreImportWorkbench() {
 
             <div className="extract-workspace-grid">
               <aside className="extract-inventory-column" aria-label="Tracks and candidates">
-                <span className="eyebrow">SOURCE LINES ({project.sourceSummary.inventory.length})</span>
+                <span className="eyebrow">
+                  SOURCE LINES ({project.sourceSummary.inventory.length})
+                </span>
                 <div className="inventory-compact-list">
                   {project.sourceSummary.inventory.map((item) => (
                     <article key={item.id} className="inventory-row">
@@ -515,11 +534,13 @@ export function ScoreImportWorkbench() {
                           })
                         }
                       >
-                        {(["off", "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32"] as const).map((g) => (
-                          <option key={g} value={g}>
-                            {g}
-                          </option>
-                        ))}
+                        {(["off", "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32"] as const).map(
+                          (g) => (
+                            <option key={g} value={g}>
+                              {g}
+                            </option>
+                          ),
+                        )}
                       </select>
                     </label>
                     <label>
@@ -618,7 +639,8 @@ export function ScoreImportWorkbench() {
                           {n.startTick ?? `${n.startSeconds?.toFixed(3)}s`} → grid{" "}
                           {candidate.canonicalEvents
                             .filter((e) => e.kind === "note")
-                            [i]?.startBeat.toFixed(3) ?? "—"}{" "}
+                            .at(i)
+                            ?.startBeat.toFixed(3) ?? "—"}{" "}
                           beats
                         </span>
                       ))}
@@ -921,9 +943,7 @@ export function ScoreImportWorkbench() {
                 className="primary"
                 disabled={Boolean(activeValidation && !activeValidation.valid)}
                 onClick={() =>
-                  openInSongPractice(
-                    editorProject ? editedAbc : candidate ? toAbc(candidate) : "",
-                  )
+                  openInSongPractice(editorProject ? editedAbc : candidate ? toAbc(candidate) : "")
                 }
               >
                 Open in Song Practice

@@ -248,16 +248,9 @@ export const PORTABLE_INSTRUMENTS: readonly PortableInstrumentProfile[] = [
   buildPonticLyraProfile(),
 ] as const;
 
-export type PortableInstrumentId =
-  | "harmonica-c12"
-  | "harmonica-c10"
-  | "kalimba-17c"
-  | "melodica-37"
-  | "midi-keyboard-49"
-  | "pontic-lyra"
-  | string;
+export type PortableInstrumentId = string;
 
-export function getPortableInstrument(id: string): PortableInstrumentProfile {
+export function getPortableInstrumentProfile(id: string): PortableInstrumentProfile {
   return (
     PORTABLE_INSTRUMENTS.find((item) => item.id === id) ??
     (id === "standard-c-10" || id === "harmonica-10-c"
@@ -269,8 +262,6 @@ export function getPortableInstrument(id: string): PortableInstrumentProfile {
           : PORTABLE_INSTRUMENTS[0]!)
   );
 }
-
-export const getPortableInstrumentProfile = getPortableInstrument;
 
 export function getPrimaryInstrumentPlacement(
   profile: PortableInstrumentProfile,
@@ -287,4 +278,3 @@ export function findContinuousFingerPlacement(
   const list = profile.placementsForPitch(midi);
   return list[0] ?? null;
 }
-

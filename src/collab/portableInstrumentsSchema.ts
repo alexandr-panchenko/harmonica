@@ -27,7 +27,6 @@ import type { WrittenPitch } from "../music/melody";
 import {
   createEditableArrangementFromCandidate,
   formatWrittenPitch,
-  midiFromWrittenPitch,
   writtenPitchFromMidiAndPolicy,
 } from "../score-editor/EditableArrangement";
 import {
@@ -478,34 +477,30 @@ export function arrangementProjectToCollabModel(
     tag: "board",
     props: { cameraX: 0, cameraY: 0, cameraZoom: 1 },
     content: [
-      ...cards.map(
-        (c): ComponentNode => ({
-          id: c.id,
-          tag: "card",
-          props: {
-            kind: c.kind,
-            title: c.title,
-            target: c.target,
-            x: c.x,
-            y: c.y,
-            w: c.w,
-            h: c.h,
-          },
-          content: [],
-        }),
-      ),
-      ...connectors.map(
-        (conn): ComponentNode => ({
-          id: conn.id,
-          tag: "connector",
-          props: {
-            from: conn.from,
-            to: conn.to,
-            label: conn.label,
-          },
-          content: [],
-        }),
-      ),
+      ...cards.map((c): ComponentNode => ({
+        id: c.id,
+        tag: "card",
+        props: {
+          kind: c.kind,
+          title: c.title,
+          target: c.target,
+          x: c.x,
+          y: c.y,
+          w: c.w,
+          h: c.h,
+        },
+        content: [],
+      })),
+      ...connectors.map((conn): ComponentNode => ({
+        id: conn.id,
+        tag: "connector",
+        props: {
+          from: conn.from,
+          to: conn.to,
+          label: conn.label,
+        },
+        content: [],
+      })),
     ],
   };
 
@@ -530,6 +525,12 @@ export function arrangementProjectToCollabModel(
   };
 }
 
+function strProp(value: unknown, fallback = ""): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return fallback;
+}
+
 export function collabModelToArrangement(
   model: DocumentModel,
   fallbackId = "arr-main",
@@ -541,22 +542,22 @@ export function collabModelToArrangement(
   lyrics: string[];
 } {
   const root = model.root;
-  const title = String(root.props["title"] ?? "Untitled");
-  const composer = String(root.props["composer"] ?? "");
+  const title = strProp(root.props["title"], "Untitled");
+  const composer = strProp(root.props["composer"], "");
   const tempoQpm = Number(root.props["tempo"] ?? 100);
-  const meterStr = String(root.props["meter"] ?? "4/4");
+  const meterStr = strProp(root.props["meter"], "4/4");
   const [numStr = "4", denStr = "4"] = meterStr.split("/");
   const meter = {
     numerator: Number(numStr) || 4,
     denominator: Number(denStr) || 4,
   };
-  const prefer = root.props["prefer"] === "flats" ? "flats" : "sharps";
+  const prefer: "sharps" | "flats" = root.props["prefer"] === "flats" ? "flats" : "sharps";
   const key = {
-    tonic: String(root.props["key"] ?? "C"),
-    mode: String(root.props["mode"] ?? "major"),
-    prefer: prefer as "sharps" | "flats",
+    tonic: strProp(root.props["key"], "C"),
+    mode: strProp(root.props["mode"], "major"),
+    prefer,
   };
-  const activeInstrument = String(root.props["activeInstrument"] ?? "harmonica-c12");
+  const activeInstrument = strProp(root.props["activeInstrument"], "harmonica-c12");
 
   const events: EditableEvent[] = [];
   const cards: BoardCardLayout[] = [];
@@ -578,10 +579,10 @@ export function collabModelToArrangement(
           const origin = (evNode.props["origin"] ?? "imported") as EditableEvent["origin"];
           if (evNode.tag === "note") {
             const midi = Number(evNode.props["midi"] ?? 60);
-            const pitchStr = String(evNode.props["pitch"] ?? formatAsciiPitch(undefined, midi));
+            const pitchStr = strProp(evNode.props["pitch"], formatAsciiPitch(undefined, midi));
             const writtenPitch = parsePitchString(pitchStr, midi, prefer);
-            const tieStr = String(evNode.props["tie"] ?? "none");
-            const srcId = String(evNode.props["src"] ?? "");
+            const tieStr = strProp(evNode.props["tie"], "none");
+            const srcId = strProp(evNode.props["src"], "");
             events.push({
               id,
               kind: "note",
@@ -615,8 +616,8 @@ export function collabModelToArrangement(
           cards.push({
             id: item.id ?? `card-${cards.length}`,
             kind: (item.props["kind"] ?? "score") as BoardCardLayout["kind"],
-            title: String(item.props["title"] ?? "Card"),
-            target: String(item.props["target"] ?? ""),
+            title: strProp(item.props["title"], "Card"),
+            target: strProp(item.props["target"], ""),
             x: Number(item.props["x"] ?? 0),
             y: Number(item.props["y"] ?? 0),
             w: Number(item.props["w"] ?? 320),
@@ -625,9 +626,9 @@ export function collabModelToArrangement(
         } else if (item.tag === "connector") {
           connectors.push({
             id: item.id ?? `conn-${connectors.length}`,
-            from: String(item.props["from"] ?? ""),
-            to: String(item.props["to"] ?? ""),
-            label: String(item.props["label"] ?? ""),
+            from: strProp(item.props["from"], ""),
+            to: strProp(item.props["to"], ""),
+            label: strProp(item.props["label"], ""),
           });
         }
       }
@@ -738,9 +739,9 @@ export class CollabProjectDocument {
     // DerivedGraph only recomputes musical arrangement when musical properties change, NOT when <board> cards move!
     this.graph.define("musical:summary", (ctx) => {
       this.musicalComputeCount += 1;
-      const title = String(ctx.prop("$root", ["title"]) ?? "");
+      const title = strProp(ctx.prop("$root", ["title"]), "");
       const tempo = Number(ctx.prop("$root", ["tempo"]) ?? 100);
-      const instrument = String(ctx.prop("$root", ["activeInstrument"]) ?? "harmonica-c12");
+      const instrument = strProp(ctx.prop("$root", ["activeInstrument"]), "harmonica-c12");
       return { title, tempo, instrument, computeCount: this.musicalComputeCount };
     });
   }
@@ -880,10 +881,7 @@ export class CollabProjectDocument {
   /**
    * Synchronize a full EditableArrangement back into the ml-collab-codec document as an identity-aware diff commit.
    */
-  syncFromArrangement(
-    arrangement: EditableArrangement,
-    activeInstrument?: string,
-  ): void {
+  syncFromArrangement(arrangement: EditableArrangement, activeInstrument?: string): void {
     const prevTable = this.authority.getTable();
     const currentDecoded = this.getDecodedState();
     const nextModel = arrangementProjectToCollabModel(
@@ -990,11 +988,7 @@ export class CollabProjectDocument {
       revision: this.authority.getRevision(),
     };
     const copy = editableCopy(
-      fromTable(
-        read.table,
-        PORTABLE_INSTRUMENTS_SCHEMA_ID,
-        PORTABLE_INSTRUMENTS_SCHEMA_VERSION,
-      ),
+      fromTable(read.table, PORTABLE_INSTRUMENTS_SCHEMA_ID, PORTABLE_INSTRUMENTS_SCHEMA_VERSION),
     );
     const selectedSet = new Set(selectedEventIds);
     const prefer = copy.root.props["prefer"] === "flats" ? "flats" : "sharps";
@@ -1002,7 +996,9 @@ export class CollabProjectDocument {
     let title = "";
     let rationale = "";
 
-    const visitNotes = (fn: (noteNode: { id?: string; props: Record<string, unknown> }, index: number) => void) => {
+    const visitNotes = (
+      fn: (noteNode: { id?: string; props: Record<string, unknown> }, index: number) => void,
+    ) => {
       let idx = 0;
       for (const child of copy.root.content ?? []) {
         if (typeof child === "string" || child.tag !== "arrangement") continue;
@@ -1105,14 +1101,15 @@ export class CollabProjectDocument {
         }
       }
       title = "Refine B1-level singable verse lyrics";
-      rationale = "Updated <lyrics><stanza> lines with rhythmic B1-level phrasing aligned to measures 1–4.";
+      rationale =
+        "Updated <lyrics><stanza> lines with rhythmic B1-level phrasing aligned to measures 1–4.";
     }
 
     const updatedSerialized = serializeDocument(
       {
         schemaId: PORTABLE_INSTRUMENTS_SCHEMA_ID,
         schemaVersion: PORTABLE_INSTRUMENTS_SCHEMA_VERSION,
-        root: copy.root as unknown as ComponentNode,
+        root: copy.root,
       },
       PORTABLE_INSTRUMENTS_SCHEMA,
     );

@@ -4,13 +4,7 @@ import { CANONICAL_PPQ, interpret, sha256, type Project, type RawImportedNote } 
 
 export type AsyncJobKind = "omr" | "amt" | "youtube-amt" | "ace-step";
 export type AsyncJobStatus =
-  | "draft"
-  | "queued"
-  | "running"
-  | "result-ready"
-  | "needs-review"
-  | "failed"
-  | "canceled";
+  "draft" | "queued" | "running" | "result-ready" | "needs-review" | "failed" | "canceled";
 
 export interface AsyncMusicJob {
   id: string;
@@ -81,11 +75,7 @@ export function GuidedRecorderAndCreationPanel({
     };
   }, []);
 
-  const processPcmIntoProject = async (
-    pcm: Float32Array,
-    sampleRate: number,
-    fileName: string,
-  ) => {
+  const processPcmIntoProject = async (pcm: Float32Array, sampleRate: number, fileName: string) => {
     const analysis = analyzePcmThroughProduction(pcm, sampleRate);
     const [numStr = "4", denStr = "4"] = recMeter.split("/");
     const meter = { numerator: Number(numStr) || 4, denominator: Number(denStr) || 4 };
@@ -545,11 +535,19 @@ export function GuidedRecorderAndCreationPanel({
               </select>
             </label>
             {!recording ? (
-              <button type="button" className="primary" onClick={() => void startLiveMicRecording()}>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => void startLiveMicRecording()}
+              >
                 ● Record Microphone Phrase
               </button>
             ) : (
-              <button type="button" className="danger-btn" onClick={() => void stopLiveMicRecording()}>
+              <button
+                type="button"
+                className="danger-btn"
+                onClick={() => void stopLiveMicRecording()}
+              >
                 ■ Stop & Transcribe
               </button>
             )}

@@ -21,8 +21,7 @@ const STEP_SEMITONES: Record<WrittenPitch["step"], number> = {
 };
 
 export function midiFromWrittenPitch(pitch: WrittenPitch): number {
-  const accidentalOffset =
-    pitch.accidental === "sharp" ? 1 : pitch.accidental === "flat" ? -1 : 0;
+  const accidentalOffset = pitch.accidental === "sharp" ? 1 : pitch.accidental === "flat" ? -1 : 0;
   return (pitch.octave + 1) * 12 + STEP_SEMITONES[pitch.step] + accidentalOffset;
 }
 
@@ -73,7 +72,13 @@ export function formatWrittenPitch(pitch?: WrittenPitch, fallbackMidi?: number):
     return formatWrittenPitch(writtenPitchFromMidiAndPolicy(fallbackMidi, "sharps"));
   }
   const acc =
-    pitch.accidental === "sharp" ? "♯" : pitch.accidental === "flat" ? "♭" : pitch.accidental === "natural" ? "♮" : "";
+    pitch.accidental === "sharp"
+      ? "♯"
+      : pitch.accidental === "flat"
+        ? "♭"
+        : pitch.accidental === "natural"
+          ? "♮"
+          : "";
   return `${pitch.step}${acc}${pitch.octave}`;
 }
 
@@ -126,7 +131,11 @@ export function respellMidiPitch(
     return candidate;
   }
   // natural
-  for (const octave of [(current?.octave ?? 4) - 1, current?.octave ?? 4, (current?.octave ?? 4) + 1]) {
+  for (const octave of [
+    (current?.octave ?? 4) - 1,
+    current?.octave ?? 4,
+    (current?.octave ?? 4) + 1,
+  ]) {
     for (const step of STEPS) {
       const test: WrittenPitch = { step, octave, accidental: "natural" };
       if (midiFromWrittenPitch(test) === midi) return test;
@@ -193,8 +202,16 @@ export function normalizeMonophonicTimeline(
       ...raw,
       startTick: cursor,
       durationTick,
-      writtenPitch: raw.kind === "note" ? (raw.writtenPitch ? { ...raw.writtenPitch } : writtenPitchFromMidiAndPolicy(raw.midi ?? 60)) : undefined,
-      midi: raw.kind === "note" ? (raw.midi ?? (raw.writtenPitch ? midiFromWrittenPitch(raw.writtenPitch) : 60)) : undefined,
+      writtenPitch:
+        raw.kind === "note"
+          ? raw.writtenPitch
+            ? { ...raw.writtenPitch }
+            : writtenPitchFromMidiAndPolicy(raw.midi ?? 60)
+          : undefined,
+      midi:
+        raw.kind === "note"
+          ? (raw.midi ?? (raw.writtenPitch ? midiFromWrittenPitch(raw.writtenPitch) : 60))
+          : undefined,
       tieIn: raw.kind === "note" ? Boolean(raw.tieIn) : undefined,
       tieOut: raw.kind === "note" ? Boolean(raw.tieOut) : undefined,
       sourceEventIds: [...raw.sourceEventIds],
@@ -239,8 +256,9 @@ export function createEditableArrangementFromCandidate(
   candidateId?: string,
 ): EditableArrangementProject {
   const candidate: Candidate | undefined =
-    sourceProject.candidates.find((c) => c.id === (candidateId ?? sourceProject.selectedCandidateId)) ??
-    sourceProject.candidates[0];
+    sourceProject.candidates.find(
+      (c) => c.id === (candidateId ?? sourceProject.selectedCandidateId),
+    ) ?? sourceProject.candidates[0];
   if (!candidate) {
     throw new Error("Source project has no candidates to edit.");
   }
@@ -365,7 +383,8 @@ export function applyEditCommand(
         throw new Error(`Note event ${command.eventId} not found.`);
       }
       const currentPitch =
-        target.writtenPitch ?? writtenPitchFromMidiAndPolicy(target.midi ?? 60, arrangement.key.prefer);
+        target.writtenPitch ??
+        writtenPitchFromMidiAndPolicy(target.midi ?? 60, arrangement.key.prefer);
       const moved = moveWrittenPitchDiatonically(currentPitch, command.deltaSteps);
       target.writtenPitch = moved.writtenPitch;
       target.midi = moved.midi;
@@ -670,7 +689,8 @@ export function applyEditCommand(
     }
 
     case "set-metadata": {
-      if (command.title !== undefined) arrangement.title = command.title.trim() || "Untitled arrangement";
+      if (command.title !== undefined)
+        arrangement.title = command.title.trim() || "Untitled arrangement";
       if (command.composer !== undefined) arrangement.composer = command.composer.trim();
       if (command.tempoQpm !== undefined) {
         arrangement.tempoQpm = Math.max(30, Math.min(260, Math.round(command.tempoQpm)));
@@ -678,7 +698,9 @@ export function applyEditCommand(
       if (command.meter !== undefined) {
         arrangement.meter = {
           numerator: Math.max(1, Math.min(16, Math.round(command.meter.numerator))),
-          denominator: [2, 4, 8, 16].includes(command.meter.denominator) ? command.meter.denominator : 4,
+          denominator: [2, 4, 8, 16].includes(command.meter.denominator)
+            ? command.meter.denominator
+            : 4,
         };
       }
       if (command.key !== undefined) {
@@ -731,7 +753,11 @@ export function applyEditCommand(
 export class EditorCommandHistory {
   private baseProject: EditableArrangementProject;
   private currentProject: EditableArrangementProject;
-  private past: { project: EditableArrangementProject; selection: string[]; description: string }[] = [];
+  private past: {
+    project: EditableArrangementProject;
+    selection: string[];
+    description: string;
+  }[] = [];
   private future: {
     command: EditCommand;
     project: EditableArrangementProject;
@@ -862,7 +888,8 @@ export function compareOriginalAndEdited(
   const changedEventIds: string[] = [];
 
   for (const e of editedEvents) {
-    const orig = baseById.get(e.id) ?? (e.sourceEventIds[0] ? baseById.get(e.sourceEventIds[0]) : undefined);
+    const orig =
+      baseById.get(e.id) ?? (e.sourceEventIds[0] ? baseById.get(e.sourceEventIds[0]) : undefined);
     if (!orig) {
       if (e.kind === "note") notesInserted++;
       else restsInserted++;

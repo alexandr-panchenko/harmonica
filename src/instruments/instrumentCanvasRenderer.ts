@@ -1,4 +1,5 @@
-import type { RecordingContext } from "../vendor/canvas-ir/index";
+import type { ComponentSpec, RecordingContext } from "canvas-ir";
+import { fillFitted, pressable } from "@canvas-ir/toolkit";
 import { noteName } from "../music/pitch";
 import type { PortableInstrumentProfile } from "./instrumentProfiles";
 
@@ -17,6 +18,34 @@ export interface InstrumentDrawOptions {
 }
 
 const FONT = "Inter, ui-sans-serif, system-ui, -apple-system, sans-serif";
+
+/**
+ * Builds an interactive `@canvas-ir/toolkit` `ComponentSpec` for any portable instrument
+ * using `pressable` behaviour from `@canvas-ir/toolkit`, so it can be mounted directly on a
+ * toolkit `Board`, `Card`, or `Components` instance with pointer, keyboard, and screen-reader support.
+ */
+export function createPortableInstrumentComponentSpec(
+  id: string,
+  opts: InstrumentDrawOptions,
+  onSelectMidi?: (midi: number) => void,
+): ComponentSpec<{ targetMidi: number | undefined }> {
+  return pressable({
+    id,
+    state: { targetMidi: opts.targetMidi },
+    label: (s) =>
+      `${opts.profile.name}${s.targetMidi !== undefined ? ` (Target ${noteName(s.targetMidi)})` : ""}`,
+    onPress: (self) => {
+      const nextMidi = self.state.targetMidi ?? opts.profile.minMidi;
+      onSelectMidi?.(nextMidi);
+    },
+    draw: (ctx, state) => {
+      drawPortableInstrumentToCanvasIr(ctx, {
+        ...opts,
+        targetMidi: state.targetMidi,
+      });
+    },
+  });
+}
 
 export function drawPortableInstrumentToCanvasIr(
   ctx: RecordingContext,
@@ -72,8 +101,7 @@ export function drawPortableInstrumentToCanvasIr(
 
     // Slider button at right
     const targetPlacements = targetMidi !== undefined ? profile.placementsForPitch(targetMidi) : [];
-    const slideIn =
-      targetPlacements.length > 0 && targetPlacements.every((p) => p.slide === "in");
+    const slideIn = targetPlacements.length > 0 && targetPlacements.every((p) => p.slide === "in");
     const slideX = bodyX + bodyW - (slideIn ? 8 : 0);
     ctx.beginGroup({
       id: "harmonica-slider",
@@ -96,7 +124,8 @@ export function drawPortableInstrumentToCanvasIr(
       const hw = holeW - 6;
       const hh = bodyH - 34;
       const holeActions = allActions.filter((a) => a.hole === h);
-      const isTarget = targetMidi !== undefined && holeActions.some((a) => a.pitchMidi === targetMidi);
+      const isTarget =
+        targetMidi !== undefined && holeActions.some((a) => a.pitchMidi === targetMidi);
       const isDetected = holeActions.some((a) => detectedSet.has(a.pitchMidi));
       const inScale =
         scalePitchClasses && holeActions.some((a) => scalePitchClasses.has(a.pitchMidi % 12));
@@ -126,25 +155,32 @@ export function drawPortableInstrumentToCanvasIr(
       ctx.lineWidth = isTarget ? 2.5 : 1;
       ctx.stroke();
 
-      ctx.font = `700 11px ${FONT}`;
       ctx.fillStyle = textCol;
-      ctx.textAlign = "center";
-      ctx.fillText(String(h), hx + hw / 2, bodyY + 14);
+      fillFitted(
+        ctx,
+        String(h),
+        { x: hx, y: bodyY + 4, width: hw, height: 14 },
+        { font: FONT, weight: "700", min: 8, max: 11, wrap: false },
+      );
 
-      // Show blow/draw pitch inside hole
+      // Show blow/draw pitch inside hole using @canvas-ir/toolkit fillFitted
       const match =
         holeActions.find((a) => a.pitchMidi === targetMidi) ??
         holeActions.find((a) => detectedSet.has(a.pitchMidi)) ??
         holeActions[0];
       if (match) {
-        ctx.font = `700 10px ${FONT}`;
         ctx.fillStyle = isTarget || isDetected || inScale ? (dark ? "#fff" : "#0f172a") : "#e2e8f0";
-        ctx.fillText(noteName(match.pitchMidi), hx + hw / 2, hy + hh / 2 - 4);
-        ctx.font = `600 9px ${FONT}`;
-        ctx.fillText(
+        fillFitted(
+          ctx,
+          noteName(match.pitchMidi),
+          { x: hx + 2, y: hy + hh / 2 - 14, width: Math.max(10, hw - 4), height: 14 },
+          { font: FONT, weight: "700", min: 7, max: 11, wrap: false },
+        );
+        fillFitted(
+          ctx,
           `${match.breath === "blow" ? "↑" : "↓"}${match.slide === "in" ? "+S" : ""}`,
-          hx + hw / 2,
-          hy + hh / 2 + 10,
+          { x: hx + 2, y: hy + hh / 2 + 1, width: Math.max(10, hw - 4), height: 13 },
+          { font: FONT, weight: "600", min: 7, max: 10, wrap: false },
         );
       }
       ctx.endGroup();
@@ -206,10 +242,13 @@ export function drawPortableInstrumentToCanvasIr(
       ctx.lineWidth = isTarget ? 2.5 : 1;
       ctx.stroke();
 
-      ctx.font = `700 10px ${FONT}`;
       ctx.fillStyle = isTonic && !isTarget && !isDetected ? "#ffffff" : textCol;
-      ctx.textAlign = "center";
-      ctx.fillText(noteName(t.pitchMidi), tx + tw / 2, bridgeY + th - 8);
+      fillFitted(
+        ctx,
+        noteName(t.pitchMidi),
+        { x: tx + 1, y: bridgeY + th - 16, width: Math.max(8, tw - 2), height: 14 },
+        { font: FONT, weight: "700", min: 7, max: 11, wrap: false },
+      );
       ctx.endGroup();
     }
   } else if (profile.family === "melodica" || profile.family === "midi-keyboard") {
@@ -257,10 +296,13 @@ export function drawPortableInstrumentToCanvasIr(
       ctx.stroke();
 
       if (m % 12 === 0 || isTarget || isDetected) {
-        ctx.font = `700 10px ${FONT}`;
         ctx.fillStyle = "#0f172a";
-        ctx.textAlign = "center";
-        ctx.fillText(noteName(m), kx + whiteW / 2, keyY + whiteH - 10);
+        fillFitted(
+          ctx,
+          noteName(m),
+          { x: kx + 1, y: keyY + whiteH - 18, width: Math.max(8, whiteW - 3), height: 14 },
+          { font: FONT, weight: "700", min: 7, max: 11, wrap: false },
+        );
       }
       ctx.endGroup();
     });
@@ -366,13 +408,12 @@ export function drawPortableInstrumentToCanvasIr(
         ctx.lineWidth = 2;
         ctx.stroke();
 
-        ctx.font = `700 10px ${FONT}`;
         ctx.fillStyle = textCol;
-        ctx.textAlign = "center";
-        ctx.fillText(
+        fillFitted(
+          ctx,
           `${noteName(match.pitchMidi)} (${Math.round((match.normalizedPosition ?? 0) * 100)}%)`,
-          px,
-          sy - 13,
+          { x: px - 36, y: sy - 24, width: 72, height: 13 },
+          { font: FONT, weight: "700", min: 8, max: 11, wrap: false },
         );
         ctx.endGroup();
       }
@@ -396,28 +437,19 @@ export function drawPortableInstrumentToCanvasIr(
 
     ctx.font = `600 12px ${FONT}`;
     ctx.fillStyle = textCol;
-    ctx.fillText(
-      `Bow cue: ↓ Down-bow suggested (separate axis)`,
-      infoX + 12,
-      boardY + 42,
-    );
+    ctx.fillText("Bow cue: ↓ Down-bow suggested (separate axis)", infoX + 12, boardY + 42);
     ctx.fillText(
       `Intonation: ${centsDeviation > 0 ? `+${centsDeviation}` : centsDeviation} cents from ET`,
       infoX + 12,
       boardY + 62,
     );
 
-    ctx.font = `500 11px ${FONT}`;
     ctx.fillStyle = mutedCol;
-    ctx.fillText(
-      "⚠ Detected pitch does not confirm which string",
-      infoX + 12,
-      boardY + 86,
-    );
-    ctx.fillText(
-      "or bow stroke was used.",
-      infoX + 12,
-      boardY + 102,
+    fillFitted(
+      ctx,
+      "⚠ Detected pitch does not confirm which string or bow stroke was used.",
+      { x: infoX + 12, y: boardY + 76, width: Math.max(80, infoW - 24), height: 36 },
+      { font: FONT, weight: "500", min: 9, max: 11, align: "start" },
     );
   }
 

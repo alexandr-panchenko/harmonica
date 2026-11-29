@@ -3,15 +3,37 @@
   "private": true,
   "version": "2.0.0",
   "type": "module",
+  "packageManager": "bun@1.2.5",
+  "engines": {
+    "bun": ">=1.2.5",
+    "node": ">=20.11"
+  },
   "scripts": {
-    "dev": "bunx vite",
-    "build": "bunx vite build",
+    "dev": "vite",
+    "clean": "bun run scripts/clean.ts",
+    "build": "bun run typecheck && bun run build:bundle",
+    "build:bundle": "vite build",
     "verify:colors": "bun run scripts/verify-colors.ts",
-    "preview": "bunx vite preview",
+    "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "lint": "eslint . --max-warnings 0 --format ./tools/formatter.ts",
+    "architecture": "bun tools/architecture.ts",
+    "styles": "bun tools/styles.ts",
+    "deadcode": "knip",
+    "unused": "knip",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "acceptance:check": "bun run scripts/check-acceptance.ts",
     "test": "bun test",
+    "test:unit": "bun tools/test.ts unit",
+    "test:tooling": "bun tools/test.ts tooling",
+    "test:all": "bun tools/test.ts all",
     "test:browser": "playwright test --workers=6",
     "test:production": "playwright test --config=playwright.production.config.ts",
+    "check:dev": "bun tools/check.ts --dev",
+    "check:core": "bun tools/check.ts --core",
+    "check": "bun tools/check.ts --core",
+    "check:full": "bun tools/check.ts --full",
     "capture:release": "bun run scripts/capture-release.ts",
     "benchmark:pitch": "bun run scripts/pitch-benchmark.ts",
     "score:ingest": "bun run scripts/score-ingest.ts",
@@ -33,10 +55,15 @@
     "zod": "3.25.76"
   },
   "devDependencies": {
-    "@types/bun": "1.2.21",
+    "@eslint/js": "^9.39.1",
     "@playwright/test": "1.55.0",
+    "@types/bun": "1.2.21",
     "@types/react": "19.1.10",
     "@types/react-dom": "19.1.7",
-    "typescript": "5.9.2"
+    "eslint": "^9.39.1",
+    "knip": "^5.85.0",
+    "prettier": "^3.6.2",
+    "typescript": "5.9.2",
+    "typescript-eslint": "^8.46.1"
   }
 }

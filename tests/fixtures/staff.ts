@@ -10,8 +10,17 @@ export const STAFF_FIXTURES: readonly StaffFixture[] = [
   {
     id: "accidentals-ties",
     label: "4/4 · accidentals, ties & ledger notes",
-    summary: "A long G-major stress test with an anacrusis, explicit chromatic spelling, rests, dotted values, ties, and both ledger-line extremes.",
-    checks: ["G key signature", "sharp · flat · natural", "whole / half / quarter / eighth / dotted", "rests and beamed eighths", "ties inside and across a bar", "C4–C6 ledger notes", "pickup and line change"],
+    summary:
+      "A long G-major stress test with an anacrusis, explicit chromatic spelling, rests, dotted values, ties, and both ledger-line extremes.",
+    checks: [
+      "G key signature",
+      "sharp · flat · natural",
+      "whole / half / quarter / eighth / dotted",
+      "rests and beamed eighths",
+      "ties inside and across a bar",
+      "C4–C6 ledger notes",
+      "pickup and line change",
+    ],
     abc: `X:1
 T:Engraving stress test
 C:Harmonica Trainer lab fixture
@@ -27,8 +36,16 @@ C,4 G,4 | C8- | C4 z2 C2 | c'8 |]`,
   {
     id: "compound-meter",
     label: "6/8 · beams, dotted rhythm & pickup",
-    summary: "Compound-meter phrasing exposes beaming, dotted rhythm, short rests, pickup handling, and a tie over the barline.",
-    checks: ["6/8 meter", "one-eighth pickup", "beamed groups", "dotted quarter and dotted eighth", "eighth / quarter rests", "cross-bar tie"],
+    summary:
+      "Compound-meter phrasing exposes beaming, dotted rhythm, short rests, pickup handling, and a tie over the barline.",
+    checks: [
+      "6/8 meter",
+      "one-eighth pickup",
+      "beamed groups",
+      "dotted quarter and dotted eighth",
+      "eighth / quarter rests",
+      "cross-bar tie",
+    ],
     abc: `X:2
 T:Compound-time ribbon study
 M:6/8
@@ -42,8 +59,15 @@ A2G F2E | D2E F2G | A3-A2 G | F6 |]`,
   {
     id: "greensleeves",
     label: "Built-in · Greensleeves excerpt",
-    summary: "A production-library example verifies that the proposed boundary works with existing authored ABC, not only synthetic fixtures.",
-    checks: ["built-in melody source", "6/8 phrasing", "short beamed values", "explicit G-sharp", "conventional line wrapping"],
+    summary:
+      "A production-library example verifies that the proposed boundary works with existing authored ABC, not only synthetic fixtures.",
+    checks: [
+      "built-in melody source",
+      "6/8 phrasing",
+      "short beamed values",
+      "explicit G-sharp",
+      "conventional line wrapping",
+    ],
     abc: `X:3
 T:Greensleeves · extended lab excerpt
 M:6/8
@@ -55,7 +79,3 @@ B2 ^G E3/2 F/2 G | A2 F D3/2 E/2 F | G2 E E3/2 ^D/2 E |
 F2 G A3/2 G/2 F | E3-E2 A | c2 d e3/2 f/2 e | d2 B G3 |]`,
   },
 ];
-
-export function staffFixture(id: string): StaffFixture {
-  return STAFF_FIXTURES.find((fixture) => fixture.id === id) ?? STAFF_FIXTURES[0]!;
-}

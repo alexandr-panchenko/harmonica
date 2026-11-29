@@ -1,9 +1,5 @@
 import type { WrittenPitch } from "../music/melody";
-import {
-  formatWrittenPitch,
-  midiFromWrittenPitch,
-  respellMidiPitch,
-} from "./EditableArrangement";
+import { formatWrittenPitch, midiFromWrittenPitch, respellMidiPitch } from "./EditableArrangement";
 import {
   CANONICAL_PPQ,
   DURATION_PRESETS,
@@ -212,7 +208,9 @@ export function EventInspector({
                 </div>
 
                 {fingering && (
-                  <div className={`inspector-fingering ${fingering.unplayable ? "unplayable" : ""}`}>
+                  <div
+                    className={`inspector-fingering ${fingering.unplayable ? "unplayable" : ""}`}
+                  >
                     <span>Harmonica placement:</span>
                     <b>{fingering.recommendedLabel}</b>
                     {fingering.alternativeCount > 0 && (
@@ -299,8 +297,9 @@ export function EventInspector({
           rangeDiagnostics.suggestedTransposeSemitones !== 0 && (
             <div className="range-fit-suggestion">
               <span>
-                {rangeDiagnostics.outOfRangeEventIds.length} note(s) outside {rangeDiagnostics.holeCount}-hole
-                range (MIDI {rangeDiagnostics.minMidi}–{rangeDiagnostics.maxMidi}).
+                {rangeDiagnostics.outOfRangeEventIds.length} note(s) outside{" "}
+                {rangeDiagnostics.holeCount}-hole range (MIDI {rangeDiagnostics.minMidi}–
+                {rangeDiagnostics.maxMidi}).
               </span>
               <button
                 type="button"

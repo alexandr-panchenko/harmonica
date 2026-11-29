@@ -5,6 +5,16 @@ import { CalibrationLab, FixtureRecorder, PitchLab, TimingLab } from "./labs/Lab
 import "./styles.css";
 
 const lab = new URLSearchParams(location.search).get("lab");
-const content = lab === "pitch" ? <PitchLab/> : lab === "fixtures" ? <FixtureRecorder/> : lab === "timing" ? <TimingLab/> : lab === "calibration" ? <CalibrationLab/> : <App/>;
+const content =
+  lab === "pitch" ? (
+    <PitchLab />
+  ) : lab === "fixtures" ? (
+    <FixtureRecorder />
+  ) : lab === "timing" ? (
+    <TimingLab />
+  ) : lab === "calibration" ? (
+    <CalibrationLab />
+  ) : (
+    <App />
+  );
 createRoot(document.getElementById("root")!).render(<StrictMode>{content}</StrictMode>);
-

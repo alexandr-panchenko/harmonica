@@ -26,7 +26,11 @@ for (const [theme, tokens] of Object.entries(neutralPalette)) {
 if (paletteCss() !== paletteCss()) failures.push("palette output is not deterministic");
 const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
 for (const [id, pair] of Object.entries(modePalette)) {
-  if (!css.includes(`--mode-${id}-dark: ${pair.dark}`) || !css.includes(`--mode-${id}-light: ${pair.light}`)) failures.push(`${id}: generated CSS tokens are stale`);
+  if (
+    !css.includes(`--mode-${id}-dark: ${pair.dark}`) ||
+    !css.includes(`--mode-${id}-light: ${pair.light}`)
+  )
+    failures.push(`${id}: generated CSS tokens are stale`);
 }
 if (failures.length) throw new Error(`Colour verification failed:\n${failures.join("\n")}`);
 console.log("All required colour contrasts pass.");

@@ -48,7 +48,10 @@ export function TimingLane({
   } | null>(null);
 
   const measureTicks = measureTicksForMeter(arrangement.meter);
-  const totalTicks = arrangement.events.reduce((max, e) => Math.max(max, e.startTick + e.durationTick), measureTicks);
+  const totalTicks = arrangement.events.reduce(
+    (max, e) => Math.max(max, e.startTick + e.durationTick),
+    measureTicks,
+  );
   const tickToPx = (ticks: number) => (ticks / CANONICAL_PPQ) * PIXELS_PER_QUARTER;
   const totalWidth = Math.max(360, Math.ceil(tickToPx(totalTicks) + 64));
 
@@ -64,7 +67,8 @@ export function TimingLane({
       <div className="timing-lane-header">
         <span className="timing-lane-title">TIMING LANE · 960 PPQ</span>
         <span className="timing-lane-hint">
-          Click block to select · Drag right handle to resize duration · Click ruler to set insertion point
+          Click block to select · Drag right handle to resize duration · Click ruler to set
+          insertion point
         </span>
       </div>
       <div className="timing-lane-scroll" ref={scrollRef}>
@@ -72,7 +76,10 @@ export function TimingLane({
           className="timing-lane-track"
           style={{ width: `${totalWidth}px` }}
           onClick={(e) => {
-            if (e.target !== e.currentTarget && !(e.target as HTMLElement).classList.contains("timing-ruler")) {
+            if (
+              e.target !== e.currentTarget &&
+              !(e.target as HTMLElement).classList.contains("timing-ruler")
+            ) {
               return;
             }
             const rect = e.currentTarget.getBoundingClientRect();
@@ -84,11 +91,7 @@ export function TimingLane({
         >
           <div className="timing-ruler">
             {measureMarkers.map((m) => (
-              <span
-                key={m.tick}
-                className="timing-barline"
-                style={{ left: `${m.x}px` }}
-              >
+              <span key={m.tick} className="timing-barline" style={{ left: `${m.x}px` }}>
                 <small>M{m.measure}</small>
               </span>
             ))}
@@ -158,7 +161,9 @@ export function TimingLane({
                       if (!resizing || resizing.eventId !== ev.id) return;
                       const dx = e.clientX - resizing.startX;
                       const deltaTicks = (dx / PIXELS_PER_QUARTER) * CANONICAL_PPQ;
-                      const previewTicks = snapTicksToPresetOrGrid(resizing.initialTicks + deltaTicks);
+                      const previewTicks = snapTicksToPresetOrGrid(
+                        resizing.initialTicks + deltaTicks,
+                      );
                       if (previewTicks !== resizing.previewTicks) {
                         setResizing({ ...resizing, previewTicks });
                       }

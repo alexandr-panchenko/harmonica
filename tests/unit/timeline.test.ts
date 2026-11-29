@@ -11,6 +11,14 @@ describe("musical timeline", () => {
     expect(traceX(9_000, 10_000, 100, 300)).toBe(200);
   });
   test("step mode anchors to the active event's beat", () => {
-    expect(activeBeat([{ id:"a", kind:"note", startBeat:0, durationBeats:1, measureIndex:0 }, { id:"b", kind:"note", startBeat:3, durationBeats:1, measureIndex:0 }], 1)).toBe(3);
+    expect(
+      activeBeat(
+        [
+          { id: "a", kind: "note", startBeat: 0, durationBeats: 1, measureIndex: 0 },
+          { id: "b", kind: "note", startBeat: 3, durationBeats: 1, measureIndex: 0 },
+        ],
+        1,
+      ),
+    ).toBe(3);
   });
 });

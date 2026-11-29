@@ -1,13 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { PlaybackEngine } from "../audio/PlaybackEngine";
+import type { PlaybackEngine } from "../audio/PlaybackEngine";
 import { STANDARD_C12 } from "../harmonica/profile";
 import { MusicStage } from "../notation/abc/AbcRenderer";
 import { adaptAbc } from "../notation/abc/AbcAdapter";
 import { toAbc, type Candidate } from "../score-import/core";
-import {
-  compareOriginalAndEdited,
-  type EditorCommandHistory,
-} from "./EditableArrangement";
+import { compareOriginalAndEdited, type EditorCommandHistory } from "./EditableArrangement";
 import { EditorNotationStage } from "./EditorNotationStage";
 import { EditorToolbar } from "./EditorToolbar";
 import { EventInspector } from "./EventInspector";
@@ -18,11 +15,7 @@ import {
   selectSingleEvent,
   type EditorSelectionState,
 } from "./editorSelection";
-import {
-  CANONICAL_PPQ,
-  type EditCommand,
-  type EditableArrangementProject,
-} from "./editorTypes";
+import { CANONICAL_PPQ, type EditCommand, type EditableArrangementProject } from "./editorTypes";
 import { editableArrangementToMelody } from "./serialization";
 import { analyzeHarmonicaRange, validateArrangement } from "./validation";
 
@@ -162,8 +155,7 @@ export function ScoreCorrectionEditor({
   const startPlayback = (mode: "all" | "selection") => {
     player.stopReferencePlayback();
     playingLoopMode.current = mode;
-    const fromEvent =
-      mode === "selection" && selectedEvent ? selectedEvent : arrangement.events[0];
+    const fromEvent = mode === "selection" && selectedEvent ? selectedEvent : arrangement.events[0];
     const startOffsetBeat = fromEvent ? fromEvent.startTick / CANONICAL_PPQ : 0;
     playStartOffsetBeat.current = startOffsetBeat;
 

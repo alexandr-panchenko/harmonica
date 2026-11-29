@@ -17,6 +17,18 @@ const buildMeta = { sourceCommit, builtAt, version: packageJson.version };
 export default defineConfig({
   base: "/harmonica/",
   define: { __BUILD_META__: JSON.stringify(buildMeta) },
+  resolve: {
+    alias: {
+      "canvas-ir": resolve(import.meta.dirname, "src/vendor/canvas-ir/index.ts"),
+      "@canvas-ir/text": resolve(import.meta.dirname, "src/vendor/canvas-ir-text/index.ts"),
+      "@canvas-ir/toolkit/react": resolve(
+        import.meta.dirname,
+        "src/vendor/canvas-ir-toolkit/react.ts",
+      ),
+      "@canvas-ir/toolkit": resolve(import.meta.dirname, "src/vendor/canvas-ir-toolkit/index.ts"),
+      "ml-collab-codec": resolve(import.meta.dirname, "src/vendor/ml-collab-codec/index.ts"),
+    },
+  },
   build: {
     sourcemap: true,
     rollupOptions: {
@@ -29,5 +41,17 @@ export default defineConfig({
   },
   // Generated alongside the exact bundle, never hand-maintained.
   publicDir: "public",
-  plugins: [react(), { name: "build-identity", generateBundle() { this.emitFile({ type: "asset", fileName: "build-meta.json", source: JSON.stringify(buildMeta, null, 2) + "\n" }); } }],
+  plugins: [
+    react(),
+    {
+      name: "build-identity",
+      generateBundle() {
+        this.emitFile({
+          type: "asset",
+          fileName: "build-meta.json",
+          source: JSON.stringify(buildMeta, null, 2) + "\n",
+        });
+      },
+    },
+  ],
 });
