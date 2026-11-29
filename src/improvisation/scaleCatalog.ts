@@ -136,25 +136,6 @@ export const SCALE_FORMULAS: readonly ScaleFormula[] = [
   },
 ] as const;
 
-export const ROOT_PITCH_CLASSES: readonly {
-  readonly label: string;
-  readonly semitone: number;
-  readonly defaultMidi: number;
-}[] = [
-  { label: "C", semitone: 0, defaultMidi: 60 },
-  { label: "C#", semitone: 1, defaultMidi: 61 },
-  { label: "D", semitone: 2, defaultMidi: 62 },
-  { label: "Eb", semitone: 3, defaultMidi: 63 },
-  { label: "E", semitone: 4, defaultMidi: 64 },
-  { label: "F", semitone: 5, defaultMidi: 65 },
-  { label: "F#", semitone: 6, defaultMidi: 66 },
-  { label: "G", semitone: 7, defaultMidi: 67 },
-  { label: "Ab", semitone: 8, defaultMidi: 68 },
-  { label: "A", semitone: 9, defaultMidi: 69 },
-  { label: "Bb", semitone: 10, defaultMidi: 70 },
-  { label: "B", semitone: 11, defaultMidi: 71 },
-] as const;
-
 export function getScaleFormula(scaleId: ScaleFormulaId): ScaleFormula {
   return SCALE_FORMULAS.find((item) => item.id === scaleId) ?? SCALE_FORMULAS[0]!;
 }

@@ -9,6 +9,6 @@
   ],
   "project": ["src/**/*.{ts,tsx}", "tests/**/*.{ts,tsx}", "scripts/**/*.ts", "tools/**/*.ts"],
   "ignore": ["src/vendor/**"],
-  "ignoreDependencies": ["prettier"],
+  "ignoreDependencies": ["@chenglou/pretext", "bidi-js"],
   "ignoreExportsUsedInFile": true
 }

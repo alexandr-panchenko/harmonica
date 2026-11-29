@@ -3461,3 +3461,300 @@ textarea {
     grid-template-columns: 1fr;
   }
 }
+
+/* ============================================================================
+ * Unified Canvas Studio (/tools/score-import/)
+ * ========================================================================== */
+
+.canvas-studio-app {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.sr-only-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.canvas-studio-topbar {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  min-height: 52px;
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.studio-bar-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.studio-link-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.studio-link-btn:hover {
+  border-color: var(--mode-accent);
+}
+
+.canvas-studio-topbar button,
+.studio-select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.canvas-studio-topbar button.primary {
+  background: var(--mode-accent);
+  border-color: var(--mode-accent);
+  color: var(--surface-1);
+}
+
+.canvas-studio-topbar button.active {
+  border-color: var(--mode-accent);
+  background: var(--mode-tint);
+}
+
+.canvas-studio-topbar button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.studio-bpm-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.studio-bpm-field input {
+  width: 44px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  text-align: right;
+  outline: none;
+}
+
+.studio-menu-anchor {
+  position: relative;
+}
+
+.studio-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  min-width: 240px;
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+  box-shadow: 0 14px 36px color-mix(in srgb, var(--text) 14%, transparent);
+}
+
+.studio-popover-right {
+  left: auto;
+  right: 0;
+}
+
+.studio-popover button {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  height: 34px;
+}
+
+.studio-popover-divider {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.studio-popover-hint {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.studio-toast {
+  position: absolute;
+  top: 56px;
+  right: 16px;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--text) 12%, transparent);
+}
+
+.studio-toast.error {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.canvas-studio-main {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+
+.canvas-studio-stage-shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.canvas-studio-board-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.canvas-studio-board-stage canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.canvas-studio-loading {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.canvas-floating-edit-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  max-width: calc(100vw - 24px);
+  padding: 6px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--text) 14%, transparent);
+}
+
+.edit-pill-readout {
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.edit-pill-fingering {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.edit-pill-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.edit-pill-group button {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.edit-pill-group button.active {
+  border-color: var(--mode-accent);
+  background: var(--mode-tint);
+}
+
+.edit-pill-group button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.studio-drop-overlay {
+  position: absolute;
+  inset: 12px;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  border-radius: 16px;
+  border: 2px dashed var(--mode-accent);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  pointer-events: none;
+}
+
+.studio-drop-card {
+  padding: 18px 26px;
+  border-radius: 12px;
+  background: var(--surface-1);
+  border: 1px solid var(--mode-accent);
+  font-size: 15px;
+  font-weight: 700;
+}
