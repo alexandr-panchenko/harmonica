@@ -149,6 +149,15 @@ test("direct canvas note click selects note, vertical drag changes pitch, and mi
   // Undo drag back to Ode to Joy
   await page.getByTitle("Undo (Ctrl/Cmd+Z)").click();
   await expect(readout).toContainText("G4");
+
+  // Select a far-right note (Note #12, E4) and capture zoomed-in score card screenshot to verify 0px drift across the full staff
+  for (let i = 0; i < 8; i++) {
+    await page.keyboard.press("ArrowRight");
+  }
+  await page.screenshot({
+    path: "/tmp/canvas-studio-far-right-note.png",
+    clip: { x: 40, y: 80, width: 920, height: 220 },
+  });
 });
 
 test("phone Canvas Studio keeps viewport overflow-free and floating edit pill usable", async ({

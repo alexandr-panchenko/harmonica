@@ -1,5 +1,5 @@
 import abcjs from "abcjs";
-import { RecordingPath2D, type RecordingContext } from "canvas-ir";
+import { RecordingContext, RecordingPath2D, Scene } from "canvas-ir";
 import { adaptAbc, bindAbcRender, extendStaffLines } from "../notation/abc/AbcAdapter";
 import { noteName } from "../music/pitch";
 import {
@@ -454,32 +454,6 @@ export function engraveArrangementToCanvasIrVectors(
     const uniformScale = width / Math.max(1, viewBox.width);
     const height = viewBox.height * uniformScale;
 
-    // Measure each canonical event's exact union bounding box in root SVG viewBox coordinates
-    const svgBBoxByEventId = new Map<
-      string,
-      { minX: number; minY: number; maxX: number; maxY: number }
-    >();
-    for (const svgEl of renderBox.querySelectorAll<SVGElement>("[data-canonical-event-id]")) {
-      const canonicalId = svgEl.getAttribute("data-canonical-event-id");
-      if (!canonicalId) continue;
-      const box = measureSvgElementInRootViewBox(svgEl, svg);
-      if (!box) continue;
-      const prev = svgBBoxByEventId.get(canonicalId);
-      if (prev) {
-        prev.minX = Math.min(prev.minX, box.x);
-        prev.minY = Math.min(prev.minY, box.y);
-        prev.maxX = Math.max(prev.maxX, box.x + box.width);
-        prev.maxY = Math.max(prev.maxY, box.y + box.height);
-      } else {
-        svgBBoxByEventId.set(canonicalId, {
-          minX: box.x,
-          minY: box.y,
-          maxX: box.x + box.width,
-          maxY: box.y + box.height,
-        });
-      }
-    }
-
     const chromeNodes: VectorGraphicNode[] = [];
     const eventNodesMap = new Map<string, VectorGraphicNode[]>();
     collectSvgNodes(svg, DEFAULT_PAINT, [], null, chromeNodes, eventNodesMap);
@@ -499,16 +473,17 @@ export function engraveArrangementToCanvasIrVectors(
       if (!ev || seenEventIds.has(ev.id)) continue;
       seenEventIds.add(ev.id);
 
-      const exactBox = svgBBoxByEventId.get(ev.id);
+      const nodes = eventNodesMap.get(ev.id) ?? [];
+      const exactBox = measureNodesBoundsInCanvasIr(nodes, uniformScale, uniformScale, viewBox);
       let gx: number;
       let gy: number;
       let gw: number;
       let gh: number;
       if (exactBox) {
-        gx = (exactBox.minX - viewBox.x) * uniformScale;
-        gy = (exactBox.minY - viewBox.y) * uniformScale;
-        gw = Math.max(12, (exactBox.maxX - exactBox.minX) * uniformScale);
-        gh = Math.max(18, (exactBox.maxY - exactBox.minY) * uniformScale);
+        gx = exactBox.x;
+        gy = exactBox.y;
+        gw = Math.max(10, exactBox.width);
+        gh = Math.max(16, exactBox.height);
       } else {
         gx = Math.max(0, anchor.eventBounds.left - offsetX);
         gy = Math.max(0, anchor.eventBounds.top - offsetY);
@@ -529,7 +504,7 @@ export function engraveArrangementToCanvasIrVectors(
         noteheadY: gy + gh / 2,
         staffTop: Math.max(0, gy - 6),
         staffBottom: gy + gh + 6,
-        nodes: eventNodesMap.get(ev.id) ?? [],
+        nodes,
       };
       eventGroups.push(group);
       primaryGroupByEventId.set(ev.id, group);
@@ -549,46 +524,32 @@ export function engraveArrangementToCanvasIrVectors(
   }
 }
 
-function measureSvgElementInRootViewBox(
-  el: SVGElement,
-  rootSvg: SVGSVGElement,
+/**
+ * Computes the exact bounding box of an event's vector glyphs by replaying them through
+ * the same CanvasIR transform (`scale` + `-viewBox` translation) that renders them on screen.
+ * This eliminates browser-specific SVG `getCTM()` / `preserveAspectRatio` double-scaling drift.
+ */
+function measureNodesBoundsInCanvasIr(
+  nodes: readonly VectorGraphicNode[],
+  scaleX: number,
+  scaleY: number,
+  viewBox: { readonly x: number; readonly y: number },
 ): { x: number; y: number; width: number; height: number } | null {
-  if (typeof (el as SVGGraphicsElement).getBBox !== "function") return null;
-  try {
-    const bbox = (el as SVGGraphicsElement).getBBox();
-    if (
-      !Number.isFinite(bbox.x) ||
-      !Number.isFinite(bbox.y) ||
-      bbox.width <= 0 ||
-      bbox.height <= 0
-    ) {
-      return null;
-    }
-    const elCtm = (el as SVGGraphicsElement).getCTM?.();
-    const rootCtm = rootSvg.getCTM?.();
-    if (
-      elCtm &&
-      rootCtm &&
-      typeof rootCtm.inverse === "function" &&
-      typeof DOMPoint === "function"
-    ) {
-      const m = rootCtm.inverse().multiply(elCtm);
-      const pts = [
-        new DOMPoint(bbox.x, bbox.y).matrixTransform(m),
-        new DOMPoint(bbox.x + bbox.width, bbox.y).matrixTransform(m),
-        new DOMPoint(bbox.x, bbox.y + bbox.height).matrixTransform(m),
-        new DOMPoint(bbox.x + bbox.width, bbox.y + bbox.height).matrixTransform(m),
-      ];
-      const minX = Math.min(...pts.map((p) => p.x));
-      const maxX = Math.max(...pts.map((p) => p.x));
-      const minY = Math.min(...pts.map((p) => p.y));
-      const maxY = Math.max(...pts.map((p) => p.y));
-      return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
-    }
-    return { x: bbox.x, y: bbox.y, width: bbox.width, height: bbox.height };
-  } catch {
+  if (nodes.length === 0) return null;
+  const rec = new RecordingContext();
+  rec.beginGroup({ id: "measure" });
+  rec.scale(scaleX, scaleY);
+  rec.translate(-viewBox.x, -viewBox.y);
+  for (const node of nodes) {
+    replayVectorNode(rec, node, "#000000");
+  }
+  rec.endGroup();
+  const scene = new Scene(rec.getDocument());
+  const b = scene.bounds("measure", "geometry");
+  if (!b || !Number.isFinite(b.x) || !Number.isFinite(b.y) || b.width <= 0 || b.height <= 0) {
     return null;
   }
+  return { x: b.x, y: b.y, width: b.width, height: b.height };
 }
 
 function resolveColor(raw: string, overrideColor: string): string | null {
