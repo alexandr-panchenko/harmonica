@@ -68,11 +68,12 @@ import { PracticeWorkspace } from "../practice-ui/PracticeWorkspace";
 import { MusicTransportControls } from "../practice-ui/MusicTransportControls";
 import type { PracticeEventVisuals } from "../notation/abc/practiceEventState";
 import { referencePreview } from "../practice/referencePreview";
+import { useWebMidi } from "../audio/useWebMidi";
 import { workbenchUrl } from "./url";
 
 type Mode = "find" | "song" | "ear" | "rhythm";
 type Screen = "menu" | "songs" | "game";
-type Input = "virtual" | "microphone";
+type Input = "virtual" | "microphone" | "midi";
 type Practice = PracticeMode;
 interface TimelinePerformance {
   id: string;
@@ -112,9 +113,11 @@ const DEFAULT_RHYTHM_SETTINGS: RhythmSettings = {
 export function App() {
   const [screen, setScreen] = useState<Screen>("menu");
   const [mode, setMode] = useState<Mode>("find"),
-    [input, setInput] = useState<Input>(() =>
-      localStorage.getItem(PREFERENCES.input) === "virtual" ? "virtual" : "microphone",
-    ),
+    [input, setInput] = useState<Input>(() => {
+      const saved = localStorage.getItem(PREFERENCES.input);
+      if (saved === "virtual" || saved === "midi") return saved;
+      return "microphone";
+    }),
     [practice, setPractice] = useState<Practice>("step");
   const [micEnabled, setMicEnabled] = useState(false);
   const [active, setActive] = useState(0),
@@ -599,6 +602,26 @@ export function App() {
     submitSegment(segmentFromVirtual(action.canonicalMidi, ended - duration, duration), action);
     signalRef.current = { ...signalRef.current, sounding: false, midi: undefined };
   };
+  const webMidi = useWebMidi({
+    enabled: screen === "game" && input === "midi",
+    onNoteOn: (note) => {
+      if (referenceActive.current) stopReferencePlayback();
+      signalRef.current = {
+        midi: note.midi,
+        sounding: true,
+        articulation: signalRef.current.articulation + 1,
+      };
+      setPlaybackStatus(player.diagnostics);
+      void player
+        .noteOn(`midi-${note.deviceId}-${note.channel}-${note.midi}`, note.midi)
+        .finally(() => setPlaybackStatus(player.diagnostics));
+    },
+    onNoteOff: (note) => {
+      player.noteOff(`midi-${note.deviceId}-${note.channel}-${note.midi}`);
+      submitRef.current(segmentFromVirtual(note.midi, note.startedAt, note.durationMs));
+      signalRef.current = { ...signalRef.current, sounding: false, midi: undefined };
+    },
+  });
   const listen = () => {
     if (referenceActive.current) {
       stopReferencePlayback();
@@ -679,7 +702,10 @@ export function App() {
     mistakePolicy,
   ]);
   useEffect(() => {
-    const inputReady = input === "virtual" || (input === "microphone" && micEnabled);
+    const inputReady =
+      input === "virtual" ||
+      (input === "microphone" && micEnabled) ||
+      (input === "midi" && webMidi.status === "connected");
     if (
       screen === "game" &&
       mode !== "find" &&
@@ -695,7 +721,17 @@ export function App() {
           : "Wait for me is armed · play the highlighted note",
       );
     }
-  }, [screen, mode, practice, input, micEnabled, earRevealed, exerciseMelody.id, mistakePolicy]);
+  }, [
+    screen,
+    mode,
+    practice,
+    input,
+    micEnabled,
+    webMidi.status,
+    earRevealed,
+    exerciseMelody.id,
+    mistakePolicy,
+  ]);
   useEffect(() => {
     if (screen !== "game" || mode === "find") return;
     let animation = 0,
@@ -902,7 +938,12 @@ export function App() {
       : mode === "ear" && !earRevealed
         ? (sourceEvents[activeEventIndex]?.startBeat ?? 0)
         : transportState.positionBeat;
-  const detectedMidis = micBundle?.display ? [micBundle.display.classifiedMidi] : [];
+  const detectedMidis =
+    input === "midi"
+      ? [...webMidi.activeMidis]
+      : micBundle?.display
+        ? [micBundle.display.classifiedMidi]
+        : [];
   const notationSource = useMemo(
     () =>
       mode === "song"
@@ -1567,7 +1608,7 @@ export function App() {
           </section>
           <section className="harmonica-cluster" aria-label="Harmonica and input controls">
             <HarmonicaStage
-              view={input === "microphone" ? "compact" : "interactive"}
+              view={input === "virtual" ? "interactive" : "compact"}
               profile={profile}
               target={guideAction}
               detected={detectedActions}
@@ -1590,7 +1631,72 @@ export function App() {
               >
                 Touch · alternative
               </button>
+              <button
+                className={input === "midi" ? "active" : ""}
+                data-testid="input-source-midi"
+                onClick={() => setInput("midi")}
+              >
+                WebMIDI
+              </button>
             </div>
+            {input === "midi" && (
+              <section className="input-deck compact-midi" data-testid="trainer-webmidi-deck">
+                {webMidi.status !== "connected" ? (
+                  <button
+                    type="button"
+                    className="primary enable-webmidi"
+                    data-testid="trainer-connect-midi-btn"
+                    disabled={webMidi.status === "unsupported" || webMidi.status === "connecting"}
+                    onClick={() => void webMidi.connect()}
+                  >
+                    {webMidi.status === "connecting"
+                      ? "Connecting WebMIDI…"
+                      : webMidi.status === "unsupported"
+                        ? "WebMIDI unsupported in this browser"
+                        : "Connect MIDI keyboard"}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="trainer-disconnect-midi-btn"
+                    onClick={() => webMidi.disconnect()}
+                  >
+                    Disconnect MIDI
+                  </button>
+                )}
+                {webMidi.status === "connected" && (
+                  <label className="device-select">
+                    MIDI input{" "}
+                    <select
+                      data-testid="trainer-midi-device-select"
+                      value={webMidi.selectedDeviceId}
+                      onChange={(event) => webMidi.selectDevice(event.target.value)}
+                    >
+                      <option value="all">All MIDI inputs ({webMidi.devices.length})</option>
+                      {webMidi.devices.map((device) => (
+                        <option key={device.id} value={device.id}>
+                          {device.name}
+                          {device.manufacturer ? ` · ${device.manufacturer}` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <div className="mic-actions" data-testid="trainer-midi-status">
+                  <span>
+                    {webMidi.errorMessage
+                      ? webMidi.errorMessage
+                      : webMidi.status === "connected"
+                        ? webMidi.activeNotes.length > 0
+                          ? `Playing ${webMidi.activeNotes.map((n) => `${noteName(n.midi)} (vel ${n.velocity})`).join(", ")}`
+                          : webMidi.devices.length > 0
+                            ? `MIDI ready · ${webMidi.devices.length} input${webMidi.devices.length === 1 ? "" : "s"} connected`
+                            : "MIDI connected · plug in a USB/Bluetooth MIDI keyboard or melodica"
+                        : "Play exact note-on/off + velocity from any local WebMIDI keyboard or electronic melodica."}
+                  </span>
+                </div>
+              </section>
+            )}
             {input === "microphone" && (
               <section className="input-deck compact-mic">
                 {!micEnabled && (
