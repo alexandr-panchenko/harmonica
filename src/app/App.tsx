@@ -52,6 +52,11 @@ import type {
 import { generateRandomPhrase } from "../exercises/ear/phraseGenerator";
 import { songExcerpt } from "../exercises/ear/songExcerpt";
 import {
+  describeIntervalHint,
+  generateScaleMotif,
+  type EarMotifScaleId,
+} from "../exercises/ear/streamingEarSession";
+import {
   generateRhythm,
   RHYTHM_PRESETS,
   type RhythmDifficulty,
@@ -147,7 +152,11 @@ export function App() {
     [earPlayed, setEarPlayed] = useState<number[]>([]),
     [earSource, setEarSource] = useState<"random" | "song">("random"),
     [earAssisted, setEarAssisted] = useState(false),
-    [earSkipped, setEarSkipped] = useState(false);
+    [earSkipped, setEarSkipped] = useState(false),
+    [earStreamEnabled, setEarStreamEnabled] = useState(false),
+    [earStreamScale, setEarStreamScale] = useState<EarMotifScaleId>("major-pentatonic"),
+    [earStreamStreak, setEarStreamStreak] = useState(0),
+    [earStreamCompleted, setEarStreamCompleted] = useState(0);
   const [showFingering, setShowFingering] = useState(() =>
       readBooleanPreference(PREFERENCES.fingering, true),
     ),
@@ -555,6 +564,35 @@ export function App() {
     }
     if (midi === expected) {
       const next = [...earPlayed, midi];
+      if (next.length === earTargets.length && earStreamEnabled) {
+        const nextStreak = earStreamStreak + 1;
+        const graduated = earRelative && nextStreak >= 3;
+        setEarStreamStreak(nextStreak);
+        setEarStreamCompleted((count) => count + 1);
+        if (graduated) setEarRelative(false);
+        const nextMotif =
+          earSource === "song"
+            ? songExcerpt(melody, nextStreak % 4, 2)
+            : generateScaleMotif(profile, {
+                scaleId: earStreamScale,
+                length: Math.min(6, 3 + Math.floor(nextStreak / 2)),
+                maxInterval: Math.min(7, 4 + Math.floor(nextStreak / 2)),
+                tempoQpm: 92,
+              });
+        setEarPhrase(nextMotif);
+        setEarPlayed([]);
+        setEarRevealed(false);
+        setEarAssisted(false);
+        setEarSkipped(false);
+        setActive(0);
+        flash(
+          "hit",
+          graduated
+            ? `Graduated to Absolute pitch! Streak ${nextStreak} · next motif ready`
+            : `Phrase caught · Streak ${nextStreak} · listen or echo next motif`,
+        );
+        return;
+      }
       setEarPlayed(next);
       setActive(Math.min(next.length, earTargets.length - 1));
       flash(
@@ -571,7 +609,9 @@ export function App() {
         "miss",
         delta && delta !== 0
           ? `Intervals match · phrase is ${Math.abs(delta)} semitone${Math.abs(delta) === 1 ? "" : "s"} ${delta > 0 ? "high" : "low"}`
-          : `${noteName(midi)} · target remains hidden`,
+          : earStreamEnabled && earPlayed.length > 0
+            ? `${noteName(midi)} · try ${describeIntervalHint(earPlayed[earPlayed.length - 1]!, expected)}`
+            : `${noteName(midi)} · target remains hidden`,
       );
     }
   };
@@ -1037,9 +1077,19 @@ export function App() {
   const createEarPhrase = () =>
     earSource === "song"
       ? songExcerpt(melody, 0, 2)
-      : generateRandomPhrase(profile, { length: 4, maxInterval: 5, tempoQpm: 92 });
+      : earStreamEnabled
+        ? generateScaleMotif(profile, {
+            scaleId: earStreamScale,
+            length: Math.min(6, 3 + Math.floor(earStreamStreak / 2)),
+            maxInterval: Math.min(7, 4 + Math.floor(earStreamStreak / 2)),
+            tempoQpm: 92,
+          })
+        : generateRandomPhrase(profile, { length: 4, maxInterval: 5, tempoQpm: 92 });
   const newEarPhrase = () => resetEarAttempt(createEarPhrase());
-  const skipEarPhrase = () => resetEarAttempt(createEarPhrase(), true);
+  const skipEarPhrase = () => {
+    setEarStreamStreak(0);
+    resetEarAttempt(createEarPhrase(), true);
+  };
   const newRhythmPattern = () => {
     const next =
       rhythmSource === "preset"
@@ -1495,13 +1545,71 @@ export function App() {
               <button className="listen" aria-pressed={referenceActive.current} onClick={listen}>
                 {referenceLabel(`▶ ${earPlayed.length ? "Replay" : "Listen"}`)}
               </button>
+              <button
+                type="button"
+                data-testid="ear-stream-toggle"
+                aria-pressed={earStreamEnabled}
+                className={earStreamEnabled ? "active" : ""}
+                onClick={() => {
+                  const nextEnabled = !earStreamEnabled;
+                  setEarStreamEnabled(nextEnabled);
+                  if (nextEnabled) {
+                    setEarStreamStreak(0);
+                    const motif =
+                      earSource === "song"
+                        ? songExcerpt(melody, 0, 2)
+                        : generateScaleMotif(profile, {
+                            scaleId: earStreamScale,
+                            length: 3,
+                            maxInterval: 4,
+                            tempoQpm: 92,
+                          });
+                    resetEarAttempt(motif);
+                    setMessage(
+                      "Echo stream active · listen and echo motifs on the fly (3 streak → Absolute)",
+                    );
+                  }
+                }}
+              >
+                {earStreamEnabled ? "Stream echo: On" : "Stream echo"}
+              </button>
+              {earStreamEnabled && earSource === "random" && (
+                <label>
+                  Mode
+                  <select
+                    aria-label="Echo motif scale"
+                    data-testid="ear-stream-scale-select"
+                    value={earStreamScale}
+                    onChange={(event) => {
+                      const nextScale = event.target.value as EarMotifScaleId;
+                      setEarStreamScale(nextScale);
+                      resetEarAttempt(
+                        generateScaleMotif(profile, {
+                          scaleId: nextScale,
+                          length: Math.min(6, 3 + Math.floor(earStreamStreak / 2)),
+                          maxInterval: Math.min(7, 4 + Math.floor(earStreamStreak / 2)),
+                          tempoQpm: 92,
+                        }),
+                      );
+                    }}
+                  >
+                    <option value="major-pentatonic">Major pentatonic</option>
+                    <option value="major">Major</option>
+                    <option value="blues">Blues</option>
+                    <option value="dorian">Dorian</option>
+                  </select>
+                </label>
+              )}
               <button onClick={newEarPhrase}>New phrase</button>
               <button onClick={skipEarPhrase}>Skip</button>
               <button
                 onClick={() =>
                   setMessage(
                     earPlayed.length
-                      ? `Next interval goes ${earTargets[earPlayed.length]! - (earTargets[Math.max(0, earPlayed.length - 1)] ?? earTargets[0]!) >= 0 ? "up" : "down"}`
+                      ? `Next interval: ${describeIntervalHint(
+                          earTargets[Math.max(0, earPlayed.length - 1)] ?? earTargets[0]!,
+                          earTargets[Math.min(earPlayed.length, earTargets.length - 1)]!,
+                        )}`
                       : "Replay once, then choose an anchor",
                   )
                 }
@@ -1517,6 +1625,7 @@ export function App() {
                   setEarPlayed(revealed);
                   setEarRevealed(true);
                   setEarAssisted(true);
+                  setEarStreamStreak(0);
                   setMessage("Revealed · attempt marked assisted");
                 }}
               >
@@ -1526,6 +1635,14 @@ export function App() {
                 <button className="primary" onClick={newEarPhrase}>
                   Next phrase
                 </button>
+              )}
+              {earStreamEnabled && (
+                <strong data-testid="ear-stream-status">
+                  Echo stream · Streak {earStreamStreak} ({earStreamCompleted} caught) ·{" "}
+                  {earRelative
+                    ? `Relative (${Math.max(1, 3 - earStreamStreak)} more → Absolute)`
+                    : "Absolute"}
+                </strong>
               )}
               <strong>
                 {earPlayed.length} of {earTargets.length} pitches found
