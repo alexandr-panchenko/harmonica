@@ -71,6 +71,7 @@ export function CanvasStudioBoard({
   } | null>(null);
   const mountedNoteIdsRef = useRef<Set<string>>(new Set());
   const shiftKeyHeldRef = useRef(false);
+  const syncingBoardSelectionRef = useRef(false);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -159,6 +160,7 @@ export function CanvasStudioBoard({
       snap: () => snapSettings(snapRef.current),
       hooks: {
         selected: (ids) => {
+          if (syncingBoardSelectionRef.current) return;
           const noteGroupId = [...ids].reverse().find((id) => id.startsWith("canvas-note:"));
           if (noteGroupId) {
             const evId = noteGroupId.slice("canvas-note:".length);
@@ -453,6 +455,12 @@ export function CanvasStudioBoard({
         snap: false,
       },
     );
+
+    if (board.selected.length > 0) {
+      syncingBoardSelectionRef.current = true;
+      board.select([]);
+      syncingBoardSelectionRef.current = false;
+    }
 
     board.render();
   }, [
