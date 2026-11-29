@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { trainerUrl } from "../app/url";
 import { PlaybackEngine } from "../audio/PlaybackEngine";
 import { CanvasStudioBoard } from "../canvas-workbench/CanvasStudioBoard";
+import type { ScoreViewMode } from "../canvas-workbench/pianoRollCanvas";
 import { applyTheme, THEME_STORAGE_KEY } from "../design/theme";
 import {
   PORTABLE_INSTRUMENTS,
@@ -148,6 +149,7 @@ export function ScoreImportWorkbench() {
   const [, setRevisionTick] = useState(0);
 
   const [instrumentId, setInstrumentId] = useState<PortableInstrumentId>("harmonica-c12");
+  const [viewMode, setViewMode] = useState<ScoreViewMode>("staff");
   const [selection, setSelection] = useState<EditorSelectionState>({ selectedIds: [] });
 
   // Playback state (drives live playhead on engraved abcjs canvas + live instrument animation)
@@ -630,6 +632,44 @@ export function ScoreImportWorkbench() {
               <span>BPM</span>
             </label>
           )}
+
+          <div
+            className="studio-view-segmented"
+            role="group"
+            aria-label="Score view mode"
+            data-testid="studio-view-mode-group"
+          >
+            <button
+              type="button"
+              data-testid="view-mode-staff"
+              className={viewMode === "staff" ? "active" : ""}
+              aria-pressed={viewMode === "staff"}
+              title="Engraved music staff"
+              onClick={() => setViewMode("staff")}
+            >
+              Staff
+            </button>
+            <button
+              type="button"
+              data-testid="view-mode-piano-roll"
+              className={viewMode === "piano-roll" ? "active" : ""}
+              aria-pressed={viewMode === "piano-roll"}
+              title="Interactive MIDI Piano Roll"
+              onClick={() => setViewMode("piano-roll")}
+            >
+              Roll
+            </button>
+            <button
+              type="button"
+              data-testid="view-mode-overlay"
+              className={viewMode === "overlay" ? "active" : ""}
+              aria-pressed={viewMode === "overlay"}
+              title="Overlay Staff + MIDI Piano Roll"
+              onClick={() => setViewMode("overlay")}
+            >
+              Overlay
+            </button>
+          </div>
         </div>
 
         {/* Right: Instrument Picker, Undo/Redo, Zoom, Export */}
@@ -790,6 +830,7 @@ export function ScoreImportWorkbench() {
           <CanvasStudioBoard
             arrangement={arrangement}
             instrumentId={instrumentId}
+            viewMode={viewMode}
             selectedEventIds={selection.selectedIds}
             outOfRangeEventIds={outOfRangeEventIds}
             playheadBeat={playheadBeat}

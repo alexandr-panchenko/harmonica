@@ -3582,6 +3582,33 @@ textarea {
   outline: none;
 }
 
+.studio-view-segmented {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+
+.studio-view-segmented button {
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 0;
+  border-right: 1px solid var(--border-subtle);
+  font-size: 12px;
+}
+
+.studio-view-segmented button:last-child {
+  border-right: 0;
+}
+
+.studio-view-segmented button.active {
+  background: var(--mode-accent);
+  color: var(--surface-1);
+}
+
 .studio-menu-anchor {
   position: relative;
 }

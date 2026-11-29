@@ -676,7 +676,12 @@ export interface DrawEngravedVectorScoreOptions {
   readonly selectedEventIds: ReadonlySet<string>;
   readonly outOfRangeEventIds: ReadonlySet<string>;
   readonly playingEventId?: string;
-  readonly dragPreview?: { readonly eventId: string; readonly deltaSteps: number } | null;
+  readonly dragPreview?: {
+    readonly eventId: string;
+    readonly deltaSteps: number;
+    readonly deleteIntent?: boolean;
+    readonly previewLabel?: string;
+  } | null;
 }
 
 export function drawEngravedChromeToCanvasIr(
@@ -711,19 +716,25 @@ export function drawEngravedEventGroupToCanvasIr(
   const isPlaying = opts.playingEventId === group.eventId;
   const isSelected = opts.selectedEventIds.has(group.eventId);
   const isOutOfRange = opts.outOfRangeEventIds.has(group.eventId);
-  const isDragging =
-    opts.dragPreview?.eventId === group.eventId && opts.dragPreview.deltaSteps !== 0;
+  const isDraggingThis = opts.dragPreview?.eventId === group.eventId;
+  const isDeleteIntent = Boolean(isDraggingThis && opts.dragPreview?.deleteIntent);
+  const isDragging = Boolean(
+    isDraggingThis && ((opts.dragPreview?.deltaSteps ?? 0) !== 0 || isDeleteIntent),
+  );
 
-  const glyphColor = isPlaying
-    ? opts.playingColor
-    : isSelected
-      ? opts.accentColor
-      : isOutOfRange
-        ? opts.warnColor
-        : opts.inkColor;
+  const deleteCol = "#dc2626";
+  const glyphColor = isDeleteIntent
+    ? deleteCol
+    : isPlaying
+      ? opts.playingColor
+      : isSelected
+        ? opts.accentColor
+        : isOutOfRange
+          ? opts.warnColor
+          : opts.inkColor;
 
   const dragSteps = isDragging ? (opts.dragPreview?.deltaSteps ?? 0) : 0;
-  const dragOffsetY = -dragSteps * 5;
+  const dragOffsetY = isDeleteIntent ? Math.max(-44, Math.min(44, -dragSteps * 5)) : -dragSteps * 5;
 
   // Subtle selection / active playing halo aligned directly to the note's exact measured box
   const bx = opts.x + group.x - 4;
@@ -731,9 +742,20 @@ export function drawEngravedEventGroupToCanvasIr(
   const bw = group.width + 8;
   const bh = group.height + 8;
 
+  rec.save();
+  if (isDeleteIntent) {
+    rec.globalAlpha = 0.65;
+  }
+
   rec.beginPath();
   rec.roundRect(bx, by, bw, bh, 6);
-  if (isPlaying) {
+  if (isDeleteIntent) {
+    rec.fillStyle = "rgba(220, 38, 38, 0.2)";
+    rec.fill();
+    rec.strokeStyle = deleteCol;
+    rec.lineWidth = 2;
+    rec.stroke();
+  } else if (isPlaying) {
     rec.fillStyle = opts.dark ? "rgba(74, 222, 128, 0.24)" : "rgba(21, 128, 61, 0.16)";
     rec.fill();
     rec.strokeStyle = opts.playingColor;
@@ -767,18 +789,19 @@ export function drawEngravedEventGroupToCanvasIr(
   }
   rec.restore();
 
-  // Live vertical drag step readout
+  // Live vertical drag pitch / delete-off-staff readout
   if (isDragging) {
     rec.font = "700 11px Inter, ui-sans-serif, system-ui, sans-serif";
-    rec.fillStyle = opts.accentColor;
+    rec.fillStyle = isDeleteIntent ? deleteCol : opts.accentColor;
     rec.textAlign = "center";
-    rec.fillText(
-      `${dragSteps > 0 ? "+" : ""}${dragSteps} step`,
-      opts.x + group.x + group.width / 2,
-      opts.y + group.y + dragOffsetY - 8,
-    );
+    const label = isDeleteIntent
+      ? "Drop to delete"
+      : (opts.dragPreview?.previewLabel ?? `${dragSteps > 0 ? "+" : ""}${dragSteps} step`);
+    rec.fillText(label, opts.x + group.x + group.width / 2, opts.y + group.y + dragOffsetY - 8);
     rec.textAlign = "start";
   }
+
+  rec.restore();
 }
 
 /**

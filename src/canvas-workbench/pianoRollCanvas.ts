@@ -1,0 +1,633 @@
+import type { RecordingContext } from "canvas-ir";
+import { noteName } from "../music/pitch";
+import {
+  CANONICAL_PPQ,
+  DURATION_PRESETS,
+  type EditableArrangement,
+} from "../score-editor/editorTypes";
+import type { EngravedVectorScore } from "./abcCanvasEngraver";
+
+const FONT = "Inter, ui-sans-serif, system-ui, -apple-system, sans-serif";
+const BLACK_KEY_PCS = new Set([1, 3, 6, 8, 10]);
+
+export type ScoreViewMode = "staff" | "piano-roll" | "overlay";
+
+export interface PianoRollBar {
+  readonly eventId: string;
+  readonly midi: number;
+  readonly startTick: number;
+  readonly durationTick: number;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly handleX: number;
+  readonly handleW: number;
+}
+
+export interface PianoRollLayout {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly keyGutterW: number;
+  readonly headerH: number;
+  readonly gridX: number;
+  readonly gridY: number;
+  readonly gridW: number;
+  readonly gridH: number;
+  readonly minMidi: number;
+  readonly maxMidi: number;
+  readonly rowCount: number;
+  readonly rowHeight: number;
+  readonly totalTicks: number;
+  readonly measureTicks: number;
+  readonly pxPerTick: number;
+  readonly bars: readonly PianoRollBar[];
+  readonly barByEventId: ReadonlyMap<string, PianoRollBar>;
+}
+
+export interface StaffInsertSlot {
+  readonly midi: number;
+  readonly targetEventId?: string;
+  readonly placement: "before" | "after";
+  readonly cursorX: number;
+  readonly noteY: number;
+  readonly staffTop: number;
+  readonly staffBottom: number;
+}
+
+export function isBlackKey(midi: number): boolean {
+  return BLACK_KEY_PCS.has(((midi % 12) + 12) % 12);
+}
+
+/**
+ * Snaps an arbitrary tick duration to the closest musical duration preset (1/16 to 1/1, plus dotted 1/4 & 1/2).
+ */
+export function snapDurationTick(rawTicks: number): number {
+  const candidates = [...DURATION_PRESETS.map((p) => p.ticks), 720, 1440, 2880];
+  let best = 960;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const c of candidates) {
+    const d = Math.abs(rawTicks - c);
+    if (d < bestDist) {
+      bestDist = d;
+      best = c;
+    }
+  }
+  return best;
+}
+
+/**
+ * Computes deterministic pixel layout for the CanvasIR MIDI Piano Roll.
+ */
+export function computePianoRollLayout(
+  arrangement: EditableArrangement,
+  rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
+): PianoRollLayout {
+  const keyGutterW = 54;
+  const headerH = 22;
+  const gridX = rect.x + keyGutterW;
+  const gridY = rect.y + headerH;
+  const gridW = Math.max(200, rect.width - keyGutterW - 6);
+  const gridH = Math.max(120, rect.height - headerH - 6);
+
+  const noteMidis = arrangement.events
+    .filter((e) => e.kind === "note" && typeof e.midi === "number")
+    .map((e) => e.midi as number);
+
+  const rawMin = noteMidis.length > 0 ? Math.min(...noteMidis) : 60;
+  const rawMax = noteMidis.length > 0 ? Math.max(...noteMidis) : 72;
+
+  // Keep a comfortable playable window of at least 16 semitones around the melody
+  let minMidi = Math.max(36, rawMin - 3);
+  let maxMidi = Math.min(96, rawMax + 4);
+  while (maxMidi - minMidi + 1 < 16) {
+    if (maxMidi < 96) maxMidi += 1;
+    if (maxMidi - minMidi + 1 < 16 && minMidi > 36) minMidi -= 1;
+  }
+
+  const rowCount = maxMidi - minMidi + 1;
+  const rowHeight = gridH / rowCount;
+
+  const measureTicks = Math.max(
+    CANONICAL_PPQ,
+    Math.round((arrangement.meter.numerator * 4 * CANONICAL_PPQ) / arrangement.meter.denominator),
+  );
+  const lastEnd = arrangement.events.reduce(
+    (max, ev) => Math.max(max, ev.startTick + ev.durationTick),
+    measureTicks * 2,
+  );
+  // Add one extra beat of breathing room on the right for inserting/appending notes
+  const totalTicks = Math.max(measureTicks * 2, lastEnd + CANONICAL_PPQ);
+  const pxPerTick = gridW / totalTicks;
+
+  const bars: PianoRollBar[] = [];
+  const barByEventId = new Map<string, PianoRollBar>();
+
+  for (const ev of arrangement.events) {
+    if (ev.kind !== "note" || typeof ev.midi !== "number") continue;
+    const clampedMidi = Math.max(minMidi, Math.min(maxMidi, ev.midi));
+    const rowIdx = maxMidi - clampedMidi;
+    const bx = gridX + ev.startTick * pxPerTick;
+    const by = gridY + rowIdx * rowHeight + 1.5;
+    const bw = Math.max(14, ev.durationTick * pxPerTick - 2);
+    const bh = Math.max(8, rowHeight - 3);
+    const handleW = Math.min(10, Math.max(6, bw * 0.25));
+    const bar: PianoRollBar = {
+      eventId: ev.id,
+      midi: ev.midi,
+      startTick: ev.startTick,
+      durationTick: ev.durationTick,
+      x: bx,
+      y: by,
+      width: bw,
+      height: bh,
+      handleX: bx + bw - handleW,
+      handleW,
+    };
+    bars.push(bar);
+    barByEventId.set(ev.id, bar);
+  }
+
+  return {
+    x: rect.x,
+    y: rect.y,
+    width: rect.width,
+    height: rect.height,
+    keyGutterW,
+    headerH,
+    gridX,
+    gridY,
+    gridW,
+    gridH,
+    minMidi,
+    maxMidi,
+    rowCount,
+    rowHeight,
+    totalTicks,
+    measureTicks,
+    pxPerTick,
+    bars,
+    barByEventId,
+  };
+}
+
+/**
+ * Maps a world pointer coordinate inside the piano roll grid to an exact chromatic MIDI note & quantized tick.
+ */
+export function pianoRollPointToMidiAndTick(
+  layout: PianoRollLayout,
+  worldX: number,
+  worldY: number,
+): { readonly midi: number; readonly tick: number } | null {
+  if (
+    worldX < layout.gridX ||
+    worldX > layout.gridX + layout.gridW ||
+    worldY < layout.gridY ||
+    worldY > layout.gridY + layout.gridH
+  ) {
+    return null;
+  }
+  const rowIdx = Math.floor((worldY - layout.gridY) / layout.rowHeight);
+  const midi = Math.max(layout.minMidi, Math.min(layout.maxMidi, layout.maxMidi - rowIdx));
+  const rawTick = (worldX - layout.gridX) / layout.pxPerTick;
+  const tick = Math.max(0, Math.round(rawTick / 240) * 240);
+  return { midi, tick };
+}
+
+/**
+ * Maps a world pointer coordinate over the engraved staff to the closest diatonic MIDI pitch and insertion slot.
+ */
+export function staffPointToMidiAndSlot(
+  score: EngravedVectorScore,
+  scoreX: number,
+  scoreY: number,
+  worldX: number,
+  worldY: number,
+): StaffInsertSlot | null {
+  const pad = 28;
+  if (
+    worldX < scoreX - pad ||
+    worldX > scoreX + score.width + pad ||
+    worldY < scoreY - pad ||
+    worldY > scoreY + score.height + pad
+  ) {
+    return null;
+  }
+
+  const localX = worldX - scoreX;
+  const localY = worldY - scoreY;
+
+  // Estimate diatonic pitch from actual engraved noteheads (linear regression on noteheadY -> diatonic step)
+  const noteGroups = score.eventGroups.filter(
+    (g) => g.kind === "note" && typeof g.midi === "number",
+  );
+  const cMajorMidis = [
+    48, 50, 52, 53, 55, 57, 59, 60, 62, 64, 65, 67, 69, 71, 72, 74, 76, 77, 79, 81, 83, 84,
+  ];
+  const midiToStep = (m: number): number => {
+    let bestIdx = 7;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < cMajorMidis.length; i++) {
+      const d = Math.abs(cMajorMidis[i]! - m);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  };
+
+  let estimatedMidi = 64; // E4 default
+  if (noteGroups.length >= 2) {
+    // Fit y = a + b * step using min/max pitched notes so slope is stable
+    const sortedByMidi = [...noteGroups].sort((a, b) => (a.midi ?? 60) - (b.midi ?? 60));
+    const low = sortedByMidi[0]!;
+    const high = sortedByMidi[sortedByMidi.length - 1]!;
+    const lowStep = midiToStep(low.midi ?? 60);
+    const highStep = midiToStep(high.midi ?? 60);
+    if (highStep !== lowStep && Math.abs(high.noteheadY - low.noteheadY) > 2) {
+      const pxPerStep = (low.noteheadY - high.noteheadY) / (highStep - lowStep);
+      const rawStep = lowStep + (low.noteheadY - localY) / pxPerStep;
+      const clampedStep = Math.max(0, Math.min(cMajorMidis.length - 1, Math.round(rawStep)));
+      estimatedMidi = cMajorMidis[clampedStep]!;
+    } else {
+      const refStep = midiToStep(low.midi ?? 64);
+      const rawStep = refStep + (low.noteheadY - localY) / 4.5;
+      const clampedStep = Math.max(0, Math.min(cMajorMidis.length - 1, Math.round(rawStep)));
+      estimatedMidi = cMajorMidis[clampedStep]!;
+    }
+  } else if (noteGroups.length === 1) {
+    const ref = noteGroups[0]!;
+    const refStep = midiToStep(ref.midi ?? 64);
+    const rawStep = refStep + (ref.noteheadY - localY) / 4.5;
+    const clampedStep = Math.max(0, Math.min(cMajorMidis.length - 1, Math.round(rawStep)));
+    estimatedMidi = cMajorMidis[clampedStep]!;
+  }
+
+  // Find horizontal insertion slot relative to existing engraved events
+  const allGroups = score.eventGroups;
+  if (allGroups.length === 0) {
+    return {
+      midi: estimatedMidi,
+      placement: "after",
+      cursorX: scoreX + Math.max(60, localX),
+      noteY: worldY,
+      staffTop: scoreY + 24,
+      staffBottom: scoreY + Math.max(72, score.height - 12),
+    };
+  }
+
+  // Pick nearest event on the same system (closest vertical staff band, then X)
+  let nearest = allGroups[0]!;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const g of allGroups) {
+    const cx = g.x + g.width / 2;
+    const cy = g.y + g.height / 2;
+    const dist = Math.abs(localY - cy) * 2.5 + Math.abs(localX - cx);
+    if (dist < bestDist) {
+      bestDist = dist;
+      nearest = g;
+    }
+  }
+
+  const centerX = nearest.x + nearest.width / 2;
+  const placement: "before" | "after" = localX < centerX ? "before" : "after";
+  const cursorX = scoreX + (placement === "before" ? nearest.x - 6 : nearest.x + nearest.width + 6);
+
+  return {
+    midi: estimatedMidi,
+    targetEventId: nearest.eventId,
+    placement,
+    cursorX,
+    noteY: Math.max(scoreY + 12, Math.min(scoreY + score.height - 12, worldY)),
+    staffTop: scoreY + nearest.staffTop - 4,
+    staffBottom: scoreY + nearest.staffBottom + 4,
+  };
+}
+
+export interface PianoRollTheme {
+  readonly dark: boolean;
+  readonly textCol: string;
+  readonly mutedCol: string;
+  readonly borderCol: string;
+  readonly accentCol: string;
+  readonly playingCol: string;
+  readonly warnCol: string;
+}
+
+export function drawPianoRollGridToCanvasIr(
+  rec: RecordingContext,
+  layout: PianoRollLayout,
+  theme: PianoRollTheme,
+): void {
+  const { gridX, gridY, gridW, gridH, headerH, keyGutterW, maxMidi, minMidi, rowHeight } = layout;
+
+  // Header bar for beat / measure ruler
+  rec.fillStyle = theme.dark ? "#252926" : "#f4f2ec";
+  rec.fillRect(layout.x, layout.y, layout.width, headerH);
+
+  // Horizontal semitone rows (subtle shading for black keys)
+  for (let m = maxMidi; m >= minMidi; m--) {
+    const rowIdx = maxMidi - m;
+    const ry = gridY + rowIdx * rowHeight;
+    const black = isBlackKey(m);
+    rec.fillStyle = black
+      ? theme.dark
+        ? "rgba(0,0,0,0.28)"
+        : "rgba(31,36,33,0.055)"
+      : theme.dark
+        ? "rgba(255,255,255,0.015)"
+        : "rgba(255,255,255,0.75)";
+    rec.fillRect(gridX, ry, gridW, rowHeight);
+
+    // Subtle row separator (stronger below C keys)
+    rec.beginPath();
+    rec.moveTo(gridX, ry + rowHeight);
+    rec.lineTo(gridX + gridW, ry + rowHeight);
+    rec.strokeStyle =
+      m % 12 === 0
+        ? theme.dark
+          ? "rgba(255,255,255,0.18)"
+          : "rgba(31,36,33,0.18)"
+        : theme.dark
+          ? "rgba(255,255,255,0.06)"
+          : "rgba(31,36,33,0.07)";
+    rec.lineWidth = m % 12 === 0 ? 1.1 : 0.6;
+    rec.stroke();
+  }
+
+  // Vertical beat & measure grid lines
+  const stepTick = CANONICAL_PPQ / 2; // eighth-note subgrid
+  for (let t = 0; t <= layout.totalTicks; t += stepTick) {
+    const gx = gridX + t * layout.pxPerTick;
+    const isMeasure = t % layout.measureTicks === 0;
+    const isBeat = t % CANONICAL_PPQ === 0;
+    rec.beginPath();
+    rec.moveTo(gx, isMeasure ? layout.y : gridY);
+    rec.lineTo(gx, gridY + gridH);
+    rec.strokeStyle = isMeasure
+      ? theme.dark
+        ? "rgba(255,255,255,0.22)"
+        : "rgba(31,36,33,0.22)"
+      : isBeat
+        ? theme.dark
+          ? "rgba(255,255,255,0.1)"
+          : "rgba(31,36,33,0.1)"
+        : theme.dark
+          ? "rgba(255,255,255,0.04)"
+          : "rgba(31,36,33,0.04)";
+    rec.lineWidth = isMeasure ? 1.2 : 0.7;
+    rec.stroke();
+
+    if (isMeasure) {
+      const measureNum = Math.floor(t / layout.measureTicks) + 1;
+      rec.font = `600 10px ${FONT}`;
+      rec.fillStyle = theme.mutedCol;
+      rec.fillText(`M${measureNum}`, gx + 4, layout.y + 14);
+    }
+  }
+
+  // Piano key gutter border
+  rec.beginPath();
+  rec.moveTo(layout.x + keyGutterW, layout.y);
+  rec.lineTo(layout.x + keyGutterW, gridY + gridH);
+  rec.strokeStyle = theme.borderCol;
+  rec.lineWidth = 1;
+  rec.stroke();
+
+  // Outer border
+  rec.strokeStyle = theme.borderCol;
+  rec.lineWidth = 1;
+  rec.strokeRect(layout.x, layout.y, layout.width, layout.height);
+
+  // Header label
+  rec.font = `600 10px ${FONT}`;
+  rec.fillStyle = theme.mutedCol;
+  rec.fillText("MIDI", layout.x + 12, layout.y + 14);
+}
+
+export function drawPianoRollKeyToCanvasIr(
+  rec: RecordingContext,
+  layout: PianoRollLayout,
+  midi: number,
+  opts: {
+    readonly dark: boolean;
+    readonly highlighted: boolean;
+    readonly accentCol: string;
+    readonly borderCol: string;
+  },
+): void {
+  const rowIdx = layout.maxMidi - midi;
+  const ky = layout.gridY + rowIdx * layout.rowHeight;
+  const black = isBlackKey(midi);
+
+  rec.fillStyle = opts.highlighted
+    ? opts.accentCol
+    : black
+      ? opts.dark
+        ? "#1a1d1b"
+        : "#2b302d"
+      : opts.dark
+        ? "#2c312e"
+        : "#ffffff";
+  rec.fillRect(layout.x + 1, ky + 0.5, layout.keyGutterW - 2, layout.rowHeight - 1);
+
+  rec.strokeStyle = opts.borderCol;
+  rec.lineWidth = 0.6;
+  rec.strokeRect(layout.x + 1, ky + 0.5, layout.keyGutterW - 2, layout.rowHeight - 1);
+
+  if (midi % 12 === 0 || opts.highlighted || layout.rowHeight >= 13) {
+    rec.font = `${midi % 12 === 0 || opts.highlighted ? "700" : "500"} ${Math.min(10.5, Math.max(8.5, layout.rowHeight - 3))}px ${FONT}`;
+    rec.fillStyle = opts.highlighted
+      ? "#ffffff"
+      : black
+        ? "#e5e7eb"
+        : opts.dark
+          ? "#d7dbd6"
+          : "#374151";
+    rec.fillText(noteName(midi), layout.x + 6, ky + layout.rowHeight - 3);
+  }
+}
+
+export function drawPianoRollBarToCanvasIr(
+  rec: RecordingContext,
+  layout: PianoRollLayout,
+  bar: PianoRollBar,
+  opts: {
+    readonly theme: PianoRollTheme;
+    readonly isSelected: boolean;
+    readonly isPlaying: boolean;
+    readonly isOutOfRange: boolean;
+    readonly dragMidiDelta?: number;
+    readonly dragDelete?: boolean;
+    readonly resizeDurationTick?: number;
+  },
+): void {
+  const deltaSemitones = opts.dragMidiDelta ?? 0;
+  const previewMidi = Math.max(24, Math.min(108, bar.midi + deltaSemitones));
+  const offsetY = -deltaSemitones * layout.rowHeight;
+  const previewWidth =
+    opts.resizeDurationTick !== undefined
+      ? Math.max(14, opts.resizeDurationTick * layout.pxPerTick - 2)
+      : bar.width;
+
+  const bx = bar.x;
+  const by = bar.y + offsetY;
+  const bw = previewWidth;
+  const bh = bar.height;
+
+  const fill = opts.dragDelete
+    ? "rgba(220, 38, 38, 0.78)"
+    : opts.isPlaying
+      ? opts.theme.playingCol
+      : opts.isSelected
+        ? opts.theme.accentCol
+        : opts.isOutOfRange
+          ? opts.theme.warnCol
+          : opts.theme.dark
+            ? "#3b6da8"
+            : "#2e6ab5";
+
+  rec.save();
+  if (opts.dragDelete) {
+    rec.globalAlpha = 0.72;
+  }
+  rec.beginPath();
+  rec.roundRect(bx, by, bw, bh, 4);
+  rec.fillStyle = fill;
+  rec.fill();
+
+  rec.strokeStyle = opts.dragDelete
+    ? "#991b1b"
+    : opts.isSelected || opts.isPlaying
+      ? "#ffffff"
+      : "rgba(0,0,0,0.22)";
+  rec.lineWidth = opts.isSelected || opts.isPlaying ? 1.8 : 0.9;
+  rec.stroke();
+
+  if (bw >= 24) {
+    rec.font = `700 ${Math.min(11, Math.max(8.5, bh - 2))}px ${FONT}`;
+    rec.fillStyle = "#ffffff";
+    const label = opts.dragDelete ? "Drop to delete" : noteName(previewMidi);
+    rec.fillText(label, bx + 5, by + bh - 3);
+  }
+  rec.restore();
+}
+
+export function drawPianoRollResizeHandleToCanvasIr(
+  rec: RecordingContext,
+  bar: PianoRollBar,
+  opts: {
+    readonly active: boolean;
+    readonly previewWidth?: number;
+  },
+): void {
+  const bw = opts.previewWidth ?? bar.width;
+  const hx = bar.x + bw - bar.handleW;
+  rec.beginPath();
+  rec.roundRect(hx, bar.y + 1, bar.handleW, Math.max(6, bar.height - 2), 2);
+  rec.fillStyle = opts.active ? "rgba(255,255,255,0.9)" : "rgba(255,255,255,0.28)";
+  rec.fill();
+}
+
+export function drawPianoRollPlayheadToCanvasIr(
+  rec: RecordingContext,
+  layout: PianoRollLayout,
+  playheadBeat: number,
+  playingCol: string,
+): void {
+  const tick = playheadBeat * CANONICAL_PPQ;
+  const px = layout.gridX + Math.max(0, Math.min(layout.totalTicks, tick)) * layout.pxPerTick;
+  rec.beginPath();
+  rec.moveTo(px, layout.y);
+  rec.lineTo(px, layout.gridY + layout.gridH);
+  rec.strokeStyle = playingCol;
+  rec.lineWidth = 2.4;
+  rec.stroke();
+
+  rec.beginPath();
+  rec.arc(px, layout.y + 5, 4, 0, Math.PI * 2);
+  rec.fillStyle = playingCol;
+  rec.fill();
+}
+
+/**
+ * Overlay mode: draws semi-transparent MIDI pitch/duration ribbons directly aligned to each
+ * engraved notehead on the staff, showing exact MIDI pitch + duration proportion.
+ */
+export function drawStaffMidiOverlayToCanvasIr(
+  rec: RecordingContext,
+  score: EngravedVectorScore,
+  opts: {
+    readonly x: number;
+    readonly y: number;
+    readonly dark: boolean;
+    readonly accentCol: string;
+    readonly playingCol: string;
+    readonly warnCol: string;
+    readonly selectedEventIds: ReadonlySet<string>;
+    readonly outOfRangeEventIds: ReadonlySet<string>;
+    readonly playingEventId?: string;
+  },
+): void {
+  const groups = score.eventGroups;
+  for (let i = 0; i < groups.length; i++) {
+    const g = groups[i]!;
+    if (g.kind !== "note" || typeof g.midi !== "number") continue;
+
+    // Estimate ribbon length up to next note on the same system (or proportional to duration)
+    const next = groups[i + 1];
+    const sameSystem = next && Math.abs(next.staffTop - g.staffTop) < 30 && next.x > g.x;
+    const rawRibbonW = sameSystem
+      ? Math.max(16, next.x - g.x - 4)
+      : Math.max(18, (g.durationTick / CANONICAL_PPQ) * 28);
+    const rx = opts.x + g.x;
+    const ry = opts.y + g.noteheadY - 6;
+    const rh = 12;
+
+    const isPlaying = opts.playingEventId === g.eventId;
+    const isSelected = opts.selectedEventIds.has(g.eventId);
+    const isWarn = opts.outOfRangeEventIds.has(g.eventId);
+
+    const fill = isPlaying
+      ? opts.dark
+        ? "rgba(74, 222, 128, 0.34)"
+        : "rgba(21, 128, 61, 0.24)"
+      : isSelected
+        ? opts.dark
+          ? "rgba(142, 192, 255, 0.34)"
+          : "rgba(27, 82, 147, 0.22)"
+        : isWarn
+          ? opts.dark
+            ? "rgba(251, 146, 60, 0.3)"
+            : "rgba(194, 65, 12, 0.2)"
+          : opts.dark
+            ? "rgba(142, 192, 255, 0.18)"
+            : "rgba(46, 106, 181, 0.14)";
+
+    const stroke = isPlaying
+      ? opts.playingCol
+      : isSelected
+        ? opts.accentCol
+        : isWarn
+          ? opts.warnCol
+          : opts.dark
+            ? "rgba(142, 192, 255, 0.45)"
+            : "rgba(46, 106, 181, 0.4)";
+
+    rec.beginPath();
+    rec.roundRect(rx, ry, rawRibbonW, rh, 4);
+    rec.fillStyle = fill;
+    rec.fill();
+    rec.strokeStyle = stroke;
+    rec.lineWidth = isSelected || isPlaying ? 1.5 : 0.9;
+    rec.stroke();
+
+    // Compact MIDI note badge directly above the ribbon
+    rec.font = `700 9.5px ${FONT}`;
+    rec.fillStyle = stroke;
+    rec.fillText(noteName(g.midi), rx + 2, ry - 3);
+  }
+}
