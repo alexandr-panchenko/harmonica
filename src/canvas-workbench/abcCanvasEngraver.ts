@@ -423,23 +423,62 @@ export function engraveArrangementToCanvasIrVectors(
     const offsetX = svgRect.left - hostRect.left;
     const offsetY = svgRect.top - hostRect.top;
 
-    const width = Math.max(
-      320,
-      Math.ceil(svgRect.width || Number(svg.getAttribute("width")) || options.width),
-    );
-    const height = Math.max(
-      120,
-      Math.ceil(svgRect.height || Number(svg.getAttribute("height")) || 180),
-    );
-
     const vbParts = (svg.getAttribute("viewBox") ?? "")
       .trim()
       .split(/[\s,]+/)
       .map((n) => Number.parseFloat(n));
+    const parsedVbWidth =
+      vbParts.length === 4 && Number.isFinite(vbParts[2]) && vbParts[2]! > 0 ? vbParts[2]! : 0;
+    const parsedVbHeight =
+      vbParts.length === 4 && Number.isFinite(vbParts[3]) && vbParts[3]! > 0 ? vbParts[3]! : 0;
+
+    const rawWidth =
+      svgRect.width > 0
+        ? svgRect.width
+        : Number(svg.getAttribute("width")) || parsedVbWidth || options.width;
+    const rawHeight =
+      svgRect.height > 0
+        ? svgRect.height
+        : Number(svg.getAttribute("height")) || parsedVbHeight || 120;
+
     const viewBox =
-      vbParts.length === 4 && vbParts.every(Number.isFinite) && vbParts[2]! > 0 && vbParts[3]! > 0
-        ? { x: vbParts[0]!, y: vbParts[1]!, width: vbParts[2]!, height: vbParts[3]! }
-        : { x: 0, y: 0, width, height };
+      vbParts.length === 4 &&
+      vbParts.every(Number.isFinite) &&
+      parsedVbWidth > 0 &&
+      parsedVbHeight > 0
+        ? { x: vbParts[0]!, y: vbParts[1]!, width: parsedVbWidth, height: parsedVbHeight }
+        : { x: 0, y: 0, width: rawWidth, height: rawHeight };
+
+    // Always use uniform scale so glyphs, hitboxes, selection halos, and playhead share one exact coordinate transform
+    const width = rawWidth;
+    const uniformScale = width / Math.max(1, viewBox.width);
+    const height = viewBox.height * uniformScale;
+
+    // Measure each canonical event's exact union bounding box in root SVG viewBox coordinates
+    const svgBBoxByEventId = new Map<
+      string,
+      { minX: number; minY: number; maxX: number; maxY: number }
+    >();
+    for (const svgEl of renderBox.querySelectorAll<SVGElement>("[data-canonical-event-id]")) {
+      const canonicalId = svgEl.getAttribute("data-canonical-event-id");
+      if (!canonicalId) continue;
+      const box = measureSvgElementInRootViewBox(svgEl, svg);
+      if (!box) continue;
+      const prev = svgBBoxByEventId.get(canonicalId);
+      if (prev) {
+        prev.minX = Math.min(prev.minX, box.x);
+        prev.minY = Math.min(prev.minY, box.y);
+        prev.maxX = Math.max(prev.maxX, box.x + box.width);
+        prev.maxY = Math.max(prev.maxY, box.y + box.height);
+      } else {
+        svgBBoxByEventId.set(canonicalId, {
+          minX: box.x,
+          minY: box.y,
+          maxX: box.x + box.width,
+          maxY: box.y + box.height,
+        });
+      }
+    }
 
     const chromeNodes: VectorGraphicNode[] = [];
     const eventNodesMap = new Map<string, VectorGraphicNode[]>();
@@ -460,25 +499,36 @@ export function engraveArrangementToCanvasIrVectors(
       if (!ev || seenEventIds.has(ev.id)) continue;
       seenEventIds.add(ev.id);
 
-      const relTop = Math.max(0, anchor.eventBounds.top - offsetY);
-      const relHeight = Math.max(20, anchor.eventBounds.height);
+      const exactBox = svgBBoxByEventId.get(ev.id);
+      let gx: number;
+      let gy: number;
+      let gw: number;
+      let gh: number;
+      if (exactBox) {
+        gx = (exactBox.minX - viewBox.x) * uniformScale;
+        gy = (exactBox.minY - viewBox.y) * uniformScale;
+        gw = Math.max(12, (exactBox.maxX - exactBox.minX) * uniformScale);
+        gh = Math.max(18, (exactBox.maxY - exactBox.minY) * uniformScale);
+      } else {
+        gx = Math.max(0, anchor.eventBounds.left - offsetX);
+        gy = Math.max(0, anchor.eventBounds.top - offsetY);
+        gw = Math.max(14, anchor.eventBounds.width);
+        gh = Math.max(20, anchor.eventBounds.height);
+      }
+
       const group: EngravedEventVectorGroup = {
         eventId: ev.id,
         kind: ev.kind,
         midi: ev.midi,
         startTick: ev.startTick,
         durationTick: ev.durationTick,
-        x: Math.max(0, anchor.eventBounds.left - offsetX),
-        y: relTop,
-        width: Math.max(14, anchor.eventBounds.width),
-        height: relHeight,
-        noteheadY: Math.max(
-          0,
-          (anchor.notehead?.centerY ?? anchor.eventBounds.top + anchor.eventBounds.height / 2) -
-            offsetY,
-        ),
-        staffTop: Math.max(0, relTop - 6),
-        staffBottom: relTop + relHeight + 6,
+        x: gx,
+        y: gy,
+        width: gw,
+        height: gh,
+        noteheadY: gy + gh / 2,
+        staffTop: Math.max(0, gy - 6),
+        staffBottom: gy + gh + 6,
         nodes: eventNodesMap.get(ev.id) ?? [],
       };
       eventGroups.push(group);
@@ -496,6 +546,48 @@ export function engraveArrangementToCanvasIrVectors(
     };
   } finally {
     host.remove();
+  }
+}
+
+function measureSvgElementInRootViewBox(
+  el: SVGElement,
+  rootSvg: SVGSVGElement,
+): { x: number; y: number; width: number; height: number } | null {
+  if (typeof (el as SVGGraphicsElement).getBBox !== "function") return null;
+  try {
+    const bbox = (el as SVGGraphicsElement).getBBox();
+    if (
+      !Number.isFinite(bbox.x) ||
+      !Number.isFinite(bbox.y) ||
+      bbox.width <= 0 ||
+      bbox.height <= 0
+    ) {
+      return null;
+    }
+    const elCtm = (el as SVGGraphicsElement).getCTM?.();
+    const rootCtm = rootSvg.getCTM?.();
+    if (
+      elCtm &&
+      rootCtm &&
+      typeof rootCtm.inverse === "function" &&
+      typeof DOMPoint === "function"
+    ) {
+      const m = rootCtm.inverse().multiply(elCtm);
+      const pts = [
+        new DOMPoint(bbox.x, bbox.y).matrixTransform(m),
+        new DOMPoint(bbox.x + bbox.width, bbox.y).matrixTransform(m),
+        new DOMPoint(bbox.x, bbox.y + bbox.height).matrixTransform(m),
+        new DOMPoint(bbox.x + bbox.width, bbox.y + bbox.height).matrixTransform(m),
+      ];
+      const minX = Math.min(...pts.map((p) => p.x));
+      const maxX = Math.max(...pts.map((p) => p.x));
+      const minY = Math.min(...pts.map((p) => p.y));
+      const maxY = Math.max(...pts.map((p) => p.y));
+      return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+    }
+    return { x: bbox.x, y: bbox.y, width: bbox.width, height: bbox.height };
+  } catch {
+    return null;
   }
 }
 
@@ -626,6 +718,108 @@ export interface DrawEngravedVectorScoreOptions {
   readonly dragPreview?: { readonly eventId: string; readonly deltaSteps: number } | null;
 }
 
+export function drawEngravedChromeToCanvasIr(
+  rec: RecordingContext,
+  score: EngravedVectorScore,
+  x: number,
+  y: number,
+  inkColor: string,
+): void {
+  const scaleX = score.width / Math.max(1, score.viewBox.width);
+  const scaleY = score.height / Math.max(1, score.viewBox.height);
+
+  rec.save();
+  rec.translate(x, y);
+  rec.scale(scaleX, scaleY);
+  rec.translate(-score.viewBox.x, -score.viewBox.y);
+  for (const node of score.chromeNodes) {
+    replayVectorNode(rec, node, inkColor);
+  }
+  rec.restore();
+}
+
+export function drawEngravedEventGroupToCanvasIr(
+  rec: RecordingContext,
+  score: EngravedVectorScore,
+  group: EngravedEventVectorGroup,
+  opts: DrawEngravedVectorScoreOptions,
+): void {
+  const scaleX = score.width / Math.max(1, score.viewBox.width);
+  const scaleY = score.height / Math.max(1, score.viewBox.height);
+
+  const isPlaying = opts.playingEventId === group.eventId;
+  const isSelected = opts.selectedEventIds.has(group.eventId);
+  const isOutOfRange = opts.outOfRangeEventIds.has(group.eventId);
+  const isDragging =
+    opts.dragPreview?.eventId === group.eventId && opts.dragPreview.deltaSteps !== 0;
+
+  const glyphColor = isPlaying
+    ? opts.playingColor
+    : isSelected
+      ? opts.accentColor
+      : isOutOfRange
+        ? opts.warnColor
+        : opts.inkColor;
+
+  const dragSteps = isDragging ? (opts.dragPreview?.deltaSteps ?? 0) : 0;
+  const dragOffsetY = -dragSteps * 5;
+
+  // Subtle selection / active playing halo aligned directly to the note's exact measured box
+  const bx = opts.x + group.x - 4;
+  const by = opts.y + group.y - 4 + dragOffsetY;
+  const bw = group.width + 8;
+  const bh = group.height + 8;
+
+  rec.beginPath();
+  rec.roundRect(bx, by, bw, bh, 6);
+  if (isPlaying) {
+    rec.fillStyle = opts.dark ? "rgba(74, 222, 128, 0.24)" : "rgba(21, 128, 61, 0.16)";
+    rec.fill();
+    rec.strokeStyle = opts.playingColor;
+    rec.lineWidth = 2;
+    rec.stroke();
+  } else if (isSelected) {
+    rec.fillStyle = opts.dark ? "rgba(142, 192, 255, 0.2)" : "rgba(27, 82, 147, 0.12)";
+    rec.fill();
+    rec.strokeStyle = opts.accentColor;
+    rec.lineWidth = 1.8;
+    rec.stroke();
+  } else if (isOutOfRange) {
+    rec.fillStyle = opts.dark ? "rgba(251, 146, 60, 0.16)" : "rgba(194, 65, 12, 0.1)";
+    rec.fill();
+    rec.strokeStyle = opts.warnColor;
+    rec.lineWidth = 1.3;
+    rec.stroke();
+  } else {
+    // Minimal hit padding around thin stems/noteheads for effortless clicking and dragging
+    rec.fillStyle = "rgba(0, 0, 0, 0.001)";
+    rec.fill();
+  }
+
+  // Replay the actual abcjs vector notehead / stem / accidental / flag commands directly!
+  rec.save();
+  rec.translate(opts.x, opts.y + dragOffsetY);
+  rec.scale(scaleX, scaleY);
+  rec.translate(-score.viewBox.x, -score.viewBox.y);
+  for (const node of group.nodes) {
+    replayVectorNode(rec, node, glyphColor);
+  }
+  rec.restore();
+
+  // Live vertical drag step readout
+  if (isDragging) {
+    rec.font = "700 11px Inter, ui-sans-serif, system-ui, sans-serif";
+    rec.fillStyle = opts.accentColor;
+    rec.textAlign = "center";
+    rec.fillText(
+      `${dragSteps > 0 ? "+" : ""}${dragSteps} step`,
+      opts.x + group.x + group.width / 2,
+      opts.y + group.y + dragOffsetY - 8,
+    );
+    rec.textAlign = "start";
+  }
+}
+
 /**
  * Replays an `EngravedVectorScore` directly into a `CanvasIR` `RecordingContext` as native
  * vector primitives, placing each note/rest inside its own interactive `canvas-note:<id>` group.
@@ -635,37 +829,11 @@ export function drawEngravedVectorScoreToCanvasIr(
   score: EngravedVectorScore,
   opts: DrawEngravedVectorScoreOptions,
 ): void {
-  const scaleX = score.width / Math.max(1, score.viewBox.width);
-  const scaleY = score.height / Math.max(1, score.viewBox.height);
-
-  // 1. Staff lines, clefs, key/time signatures, barlines, beams, ties, tempo text
-  rec.save();
-  rec.translate(opts.x, opts.y);
-  rec.scale(scaleX, scaleY);
-  rec.translate(-score.viewBox.x, -score.viewBox.y);
   rec.beginGroup({ id: "abc-score-chrome", meta: { hit: false, role: "presentation" } });
-  for (const node of score.chromeNodes) {
-    replayVectorNode(rec, node, opts.inkColor);
-  }
+  drawEngravedChromeToCanvasIr(rec, score, opts.x, opts.y, opts.inkColor);
   rec.endGroup();
-  rec.restore();
 
-  // 2. Each canonical note / rest as its own interactive CanvasIR vector group
   for (const group of score.eventGroups) {
-    const isPlaying = opts.playingEventId === group.eventId;
-    const isSelected = opts.selectedEventIds.has(group.eventId);
-    const isOutOfRange = opts.outOfRangeEventIds.has(group.eventId);
-    const isDragging =
-      opts.dragPreview?.eventId === group.eventId && opts.dragPreview.deltaSteps !== 0;
-
-    const glyphColor = isPlaying
-      ? opts.playingColor
-      : isSelected
-        ? opts.accentColor
-        : isOutOfRange
-          ? opts.warnColor
-          : opts.inkColor;
-
     rec.beginGroup({
       id: `canvas-note:${group.eventId}`,
       meta: {
@@ -678,63 +846,7 @@ export function drawEngravedVectorScoreToCanvasIr(
         pitchMidi: group.midi ?? null,
       },
     });
-
-    // Subtle selection / active playing halo in logical score coordinates
-    const bx = opts.x + group.x - 4;
-    const by = opts.y + group.y - 4;
-    const bw = group.width + 8;
-    const bh = group.height + 8;
-
-    rec.beginPath();
-    rec.roundRect(bx, by, bw, bh, 6);
-    if (isPlaying) {
-      rec.fillStyle = opts.dark ? "rgba(74, 222, 128, 0.22)" : "rgba(21, 128, 61, 0.14)";
-      rec.fill();
-      rec.strokeStyle = opts.playingColor;
-      rec.lineWidth = 1.8;
-      rec.stroke();
-    } else if (isSelected) {
-      rec.fillStyle = opts.dark ? "rgba(142, 192, 255, 0.18)" : "rgba(27, 82, 147, 0.11)";
-      rec.fill();
-      rec.strokeStyle = opts.accentColor;
-      rec.lineWidth = 1.8;
-      rec.stroke();
-    } else if (isOutOfRange) {
-      rec.fillStyle = opts.dark ? "rgba(251, 146, 60, 0.16)" : "rgba(194, 65, 12, 0.1)";
-      rec.fill();
-      rec.strokeStyle = opts.warnColor;
-      rec.lineWidth = 1.3;
-      rec.stroke();
-    } else {
-      // Minimal hit padding around thin stems/noteheads for effortless clicking
-      rec.fillStyle = "rgba(0, 0, 0, 0.001)";
-      rec.fill();
-    }
-
-    // Replay the actual abcjs vector notehead / stem / accidental / flag commands directly!
-    const dragSteps = isDragging ? (opts.dragPreview?.deltaSteps ?? 0) : 0;
-    rec.save();
-    rec.translate(opts.x, opts.y - dragSteps * 5);
-    rec.scale(scaleX, scaleY);
-    rec.translate(-score.viewBox.x, -score.viewBox.y);
-    for (const node of group.nodes) {
-      replayVectorNode(rec, node, glyphColor);
-    }
-    rec.restore();
-
-    // Live vertical drag step readout
-    if (isDragging) {
-      rec.font = "700 11px Inter, ui-sans-serif, system-ui, sans-serif";
-      rec.fillStyle = opts.accentColor;
-      rec.textAlign = "center";
-      rec.fillText(
-        `${dragSteps > 0 ? "+" : ""}${dragSteps} step`,
-        opts.x + group.x + group.width / 2,
-        opts.y + group.y - dragSteps * 5 - 8,
-      );
-      rec.textAlign = "start";
-    }
-
+    drawEngravedEventGroupToCanvasIr(rec, score, group, opts);
     rec.endGroup();
   }
 }

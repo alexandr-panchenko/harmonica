@@ -19,7 +19,8 @@ import {
   type EditableEvent,
 } from "../score-editor/editorTypes";
 import {
-  drawEngravedVectorScoreToCanvasIr,
+  drawEngravedChromeToCanvasIr,
+  drawEngravedEventGroupToCanvasIr,
   engraveArrangementToCanvasIrVectors,
   findActiveEventAtBeat,
   type EngravedEventVectorGroup,
@@ -68,6 +69,20 @@ export function CanvasStudioBoard({
     eventId: string;
     deltaSteps: number;
   } | null>(null);
+  const mountedNoteIdsRef = useRef<Set<string>>(new Set());
+  const shiftKeyHeldRef = useRef(false);
+
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      shiftKeyHeldRef.current = ev.shiftKey;
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("keyup", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKey);
+    };
+  }, []);
 
   const activeInstrument = useMemo(
     () => getPortableInstrumentProfile(instrumentId),
@@ -143,20 +158,38 @@ export function CanvasStudioBoard({
       renderer: () => ({ background: dark ? "#161817" : "#f3f1ec" }),
       snap: () => snapSettings(snapRef.current),
       hooks: {
-        grab: (e) => {
-          const allIds = e.target ? [e.target, ...e.path] : [...e.path];
-
-          // 1. Click / vertical drag on an engraved note or rest on the Score card
-          const noteGroup = allIds.find((id) => id.startsWith("canvas-note:"));
-          if (noteGroup) {
-            const evId = noteGroup.slice("canvas-note:".length);
+        selected: (ids) => {
+          const noteGroupId = [...ids].reverse().find((id) => id.startsWith("canvas-note:"));
+          if (noteGroupId) {
+            const evId = noteGroupId.slice("canvas-note:".length);
+            callbacksRef.current.onSelectEvent(evId, shiftKeyHeldRef.current);
             const ev = callbacksRef.current.arrangement.events.find((item) => item.id === evId);
-            const shiftPressed = Boolean((e as { shiftKey?: boolean }).shiftKey);
-            callbacksRef.current.onSelectEvent(evId, shiftPressed);
             if (ev?.kind === "note" && ev.midi !== undefined) {
               callbacksRef.current.onAuditionNote(ev.midi);
             }
-            if (!ev || ev.kind !== "note") return null;
+          }
+        },
+        grab: (e) => {
+          // NOTE: e.target is a child op ID (e.g. "canvas-note:ev_3/0"); the outermost group is at the end of e.path
+          const reversedPath = [...e.path].reverse();
+          const noteGroup = reversedPath.find(
+            (id) => id.startsWith("canvas-note:") && !id.includes("/"),
+          );
+
+          // 1. Vertical pitch drag on an individual top-level engraved note group
+          if (noteGroup) {
+            const evId = noteGroup.slice("canvas-note:".length);
+            const ev = callbacksRef.current.arrangement.events.find((item) => item.id === evId);
+            if (!ev) {
+              return null;
+            }
+            callbacksRef.current.onSelectEvent(evId, shiftKeyHeldRef.current);
+            if (ev.kind === "note" && ev.midi !== undefined) {
+              callbacksRef.current.onAuditionNote(ev.midi);
+            }
+            if (ev.kind !== "note") {
+              return { drag: () => {}, end: () => {} };
+            }
 
             const startY = e.point.y;
             let lastSteps = 0;
@@ -182,12 +215,13 @@ export function CanvasStudioBoard({
           }
 
           // 2. Click on an interactive hole / key / tine on the Instrument card to audition it
-          const instGroup = allIds.find(
+          const instGroup = reversedPath.find(
             (id) =>
-              id.startsWith("hole-") ||
-              id.startsWith("key-") ||
-              id.startsWith("tine-") ||
-              id.startsWith("lyra-"),
+              !id.includes("/") &&
+              (id.startsWith("hole-") ||
+                id.startsWith("key-") ||
+                id.startsWith("tine-") ||
+                id.startsWith("lyra-")),
           );
           if (instGroup && board) {
             const meta = board.scene.getGroup(instGroup)?.meta as
@@ -195,8 +229,8 @@ export function CanvasStudioBoard({
             const midi = typeof meta?.pitchMidi === "number" ? meta.pitchMidi : undefined;
             if (midi !== undefined) {
               callbacksRef.current.onAuditionNote(midi);
-              return null;
             }
+            return { drag: () => {}, end: () => {} };
           }
 
           return null;
@@ -259,9 +293,12 @@ export function CanvasStudioBoard({
       { hit: false, snap: false },
     );
 
-    // 2. Score Card — Real abcjs engraved notation + interactive note hitboxes + live playhead
+    const scoreX = CARD_X + 14;
+    const scoreY = SCORE_CARD_Y + TITLE_BAR_H + 10;
+
+    // 2. Score Card Chrome (non-hitting background + staves/clefs/barlines/beams)
     board.drawGroup(
-      "card-score",
+      "card-score-chrome",
       (rec) => {
         drawCardShell(rec, {
           x: CARD_X,
@@ -269,7 +306,7 @@ export function CanvasStudioBoard({
           w: CARD_WIDTH,
           h: scoreCardH,
           title: `${arrangement.title} · ${arrangement.meter.numerator}/${arrangement.meter.denominator} · ${arrangement.tempoQpm} BPM`,
-          subtitle: `${arrangement.key.tonic} ${arrangement.key.mode} · Click note to select, drag vertically to change pitch`,
+          subtitle: `${arrangement.key.tonic} ${arrangement.key.mode} · Click any note to select, drag vertically to change pitch`,
           cardBg,
           headerBg,
           borderCol,
@@ -277,64 +314,99 @@ export function CanvasStudioBoard({
           mutedCol,
         });
 
-        const scoreX = CARD_X + 14;
-        const scoreY = SCORE_CARD_Y + TITLE_BAR_H + 10;
-
         if (engraved) {
-          drawEngravedVectorScoreToCanvasIr(rec, engraved, {
-            x: scoreX,
-            y: scoreY,
-            inkColor: textCol,
-            accentColor: accentCol,
-            playingColor: playingCol,
-            warnColor: warnCol,
-            dark,
-            selectedEventIds: new Set(selectedEventIds),
-            outOfRangeEventIds,
-            playingEventId: playingEvent?.id,
-            dragPreview,
-          });
-
-          // Smooth live playhead sweeping across the exact engraved system
-          if (playheadBeat !== undefined && playingEvent) {
-            const activeGroup: EngravedEventVectorGroup | undefined =
-              engraved.primaryGroupByEventId.get(playingEvent.id);
-            if (activeGroup) {
-              const tick = playheadBeat * CANONICAL_PPQ;
-              const ratio = Math.max(
-                0,
-                Math.min(
-                  1,
-                  (tick - playingEvent.startTick) / Math.max(1, playingEvent.durationTick),
-                ),
-              );
-              const px = scoreX + activeGroup.x + activeGroup.width * ratio;
-              const pyTop = scoreY + activeGroup.staffTop - 10;
-              const pyBottom = scoreY + activeGroup.staffBottom + 10;
-
-              rec.beginPath();
-              rec.moveTo(px, pyTop);
-              rec.lineTo(px, pyBottom);
-              rec.strokeStyle = playingCol;
-              rec.lineWidth = 2.5;
-              rec.stroke();
-
-              rec.beginPath();
-              rec.arc(px, pyTop, 4, 0, Math.PI * 2);
-              rec.fillStyle = playingCol;
-              rec.fill();
-            }
-          }
+          drawEngravedChromeToCanvasIr(rec, engraved, scoreX, scoreY, textCol);
         } else {
           rec.font = `500 13px ${FONT}`;
           rec.fillStyle = mutedCol;
           rec.fillText("Engraving score with abcjs…", scoreX + 12, scoreY + 42);
         }
       },
-      { role: "region", label: "Engraved Score Canvas", cardId: "card-score" },
+      { hit: false, snap: false, role: "presentation", label: "Score Staff Chrome" },
     );
 
-    // 3. Instrument Card — Live animated physical instrument directly under the Score
+    // 3. Individual top-level CanvasIR groups for each engraved note/rest (directly selectable & draggable!)
+    const nextNoteIds = new Set<string>();
+    const selectedSet = new Set(selectedEventIds);
+    const scoreOpts = {
+      x: scoreX,
+      y: scoreY,
+      inkColor: textCol,
+      accentColor: accentCol,
+      playingColor: playingCol,
+      warnColor: warnCol,
+      dark,
+      selectedEventIds: selectedSet,
+      outOfRangeEventIds,
+      playingEventId: playingEvent?.id,
+      dragPreview,
+    };
+
+    if (engraved) {
+      for (const group of engraved.eventGroups) {
+        const gid = `canvas-note:${group.eventId}`;
+        nextNoteIds.add(gid);
+        board.drawGroup(
+          gid,
+          (rec) => {
+            drawEngravedEventGroupToCanvasIr(rec, engraved, group, scoreOpts);
+          },
+          {
+            role: "button",
+            label:
+              group.kind === "note" && group.midi !== undefined
+                ? `Note ${noteName(group.midi)}`
+                : "Rest",
+            eventId: group.eventId,
+            pitchMidi: group.midi ?? null,
+            snap: false,
+          },
+        );
+      }
+    }
+
+    for (const prevId of mountedNoteIdsRef.current) {
+      if (!nextNoteIds.has(prevId)) {
+        board.scene.remove(prevId);
+      }
+    }
+    mountedNoteIdsRef.current = nextNoteIds;
+
+    // 4. Live Playhead overlay (non-hitting, drawn above notes)
+    board.drawGroup(
+      "score-playhead",
+      (rec) => {
+        if (engraved && playheadBeat !== undefined && playingEvent) {
+          const activeGroup: EngravedEventVectorGroup | undefined =
+            engraved.primaryGroupByEventId.get(playingEvent.id);
+          if (activeGroup) {
+            const tick = playheadBeat * CANONICAL_PPQ;
+            const ratio = Math.max(
+              0,
+              Math.min(1, (tick - playingEvent.startTick) / Math.max(1, playingEvent.durationTick)),
+            );
+            const px = scoreX + activeGroup.x + activeGroup.width * ratio;
+            const pyTop = scoreY + activeGroup.staffTop - 10;
+            const pyBottom = scoreY + activeGroup.staffBottom + 10;
+
+            rec.beginPath();
+            rec.moveTo(px, pyTop);
+            rec.lineTo(px, pyBottom);
+            rec.strokeStyle = playingCol;
+            rec.lineWidth = 2.5;
+            rec.stroke();
+
+            rec.beginPath();
+            rec.arc(px, pyTop, 4, 0, Math.PI * 2);
+            rec.fillStyle = playingCol;
+            rec.fill();
+          }
+        }
+      },
+      { hit: false, snap: false, role: "presentation" },
+    );
+
+    // 5. Instrument Card — Live animated physical instrument directly under the Score
     const liveStatusText =
       visualizedMidi !== undefined
         ? `${isPlaying ? "Playing" : "Selected"} ${noteName(visualizedMidi)}${primaryPlacement ? ` · ${primaryPlacement.label}` : " · Out of range"}`
@@ -378,6 +450,7 @@ export function CanvasStudioBoard({
         role: "region",
         label: `${activeInstrument.name} Visualization`,
         cardId: "card-instrument",
+        snap: false,
       },
     );
 
