@@ -16,11 +16,48 @@ export interface HarmonicaHoleLayout {
   slideIn: Record<Breath, number>;
 }
 
-export interface PlayablePitch { id: string; midi: number; actionId?: string; technique: "normal" | "bend" | "overbend" | "alternate" | "unknown"; bendDepthCents?: number; expectedOffsetCents?: number; hint?: string }
-export interface CalibrationSample { medianCents: number; medianRms: number; variabilityCents: number; durationMs: number; dynamicLabel?: "soft" | "medium" | "loud" }
-export interface CalibratedPitch { expectedOffsetCents: number; comfortableBandCents: [number, number]; strictBandCents?: [number, number]; variabilityCents?: number; samples: CalibrationSample[] }
-export interface HarmonicaCalibration { createdAt: string; inputDeviceId?: string; sampleRate?: number; notes: Record<number, CalibratedPitch> }
-export interface HarmonicaProfile { id: string; name: string; description?: string; holeCount: number; keyLabel: string; concertPitchTranspositionSemitones: number; referenceA4Hz: number; valveConfiguration?: "valved" | "valveless" | "mixed" | "unknown"; physicalActions: HarmonicaAction[]; playablePitches: PlayablePitch[]; calibration?: HarmonicaCalibration }
+export interface PlayablePitch {
+  id: string;
+  midi: number;
+  actionId?: string;
+  technique: "normal" | "bend" | "overbend" | "alternate" | "unknown";
+  bendDepthCents?: number;
+  expectedOffsetCents?: number;
+  hint?: string;
+}
+export interface CalibrationSample {
+  medianCents: number;
+  medianRms: number;
+  variabilityCents: number;
+  durationMs: number;
+  dynamicLabel?: "soft" | "medium" | "loud";
+}
+export interface CalibratedPitch {
+  expectedOffsetCents: number;
+  comfortableBandCents: [number, number];
+  strictBandCents?: [number, number];
+  variabilityCents?: number;
+  samples: CalibrationSample[];
+}
+export interface HarmonicaCalibration {
+  createdAt: string;
+  inputDeviceId?: string;
+  sampleRate?: number;
+  notes: Record<number, CalibratedPitch>;
+}
+export interface HarmonicaProfile {
+  id: string;
+  name: string;
+  description?: string;
+  holeCount: number;
+  keyLabel: string;
+  concertPitchTranspositionSemitones: number;
+  referenceA4Hz: number;
+  valveConfiguration?: "valved" | "valveless" | "mixed" | "unknown";
+  physicalActions: HarmonicaAction[];
+  playablePitches: PlayablePitch[];
+  calibration?: HarmonicaCalibration;
+}
 
 /** Explicit solo-tuned 12-hole C layout. C4 is MIDI 60. */
 export const STANDARD_C12_ACTIONS: readonly HarmonicaHoleLayout[] = [
@@ -79,7 +116,12 @@ function chromaticProfile(layout: readonly HarmonicaHoleLayout[]): HarmonicaProf
     referenceA4Hz: 440,
     valveConfiguration: "unknown",
     physicalActions,
-    playablePitches: physicalActions.map((action) => ({ id: `pitch-${action.id}`, midi: action.canonicalMidi, actionId: action.id, technique: "normal" })),
+    playablePitches: physicalActions.map((action) => ({
+      id: `pitch-${action.id}`,
+      midi: action.canonicalMidi,
+      actionId: action.id,
+      technique: "normal",
+    })),
   };
 }
 
@@ -87,8 +129,15 @@ export const STANDARD_C10 = chromaticProfile(STANDARD_C10_ACTIONS);
 export const STANDARD_C12 = chromaticProfile(STANDARD_C12_ACTIONS);
 export const HARMONICA_PROFILES = [STANDARD_C10, STANDARD_C12] as const;
 
-export function actionFor(profile: HarmonicaProfile, hole: number, breath: Breath, slide: Slide): HarmonicaAction {
-  const action = profile.physicalActions.find((item) => item.hole === hole && item.breath === breath && item.slide === slide);
+export function actionFor(
+  profile: HarmonicaProfile,
+  hole: number,
+  breath: Breath,
+  slide: Slide,
+): HarmonicaAction {
+  const action = profile.physicalActions.find(
+    (item) => item.hole === hole && item.breath === breath && item.slide === slide,
+  );
   if (!action) throw new Error(`No ${breath}/${slide} action for hole ${hole} in ${profile.id}`);
   return action;
 }

@@ -11,7 +11,11 @@ import {
   moveWrittenPitchDiatonically,
   respellMidiPitch,
 } from "../../src/score-editor/EditableArrangement";
-import { selectAdjacentEvent, selectContiguousRange, selectSingleEvent } from "../../src/score-editor/editorSelection";
+import {
+  selectAdjacentEvent,
+  selectContiguousRange,
+  selectSingleEvent,
+} from "../../src/score-editor/editorSelection";
 import { CANONICAL_PPQ } from "../../src/score-editor/editorTypes";
 import {
   parseEditorProjectJson,
@@ -285,8 +289,16 @@ describe("EditableArrangement domain and reversible command system", () => {
       let proj = createEditableArrangementFromCandidate(src);
       const firstId = proj.arrangement.events[0]!.id;
       const secondId = proj.arrangement.events[1]!.id;
-      proj = applyEditCommand(proj, { type: "move-pitch-diatonically", eventId: firstId, deltaSteps: 1 }).project;
-      proj = applyEditCommand(proj, { type: "set-duration", eventId: secondId, durationTick: 1440 }).project;
+      proj = applyEditCommand(proj, {
+        type: "move-pitch-diatonically",
+        eventId: firstId,
+        deltaSteps: 1,
+      }).project;
+      proj = applyEditCommand(proj, {
+        type: "set-duration",
+        eventId: secondId,
+        durationTick: 1440,
+      }).project;
       proj = applyEditCommand(proj, {
         type: "insert-event",
         targetEventId: secondId,

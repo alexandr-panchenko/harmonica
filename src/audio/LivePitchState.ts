@@ -1,4 +1,10 @@
-import { AdaptivePitchTracker, rmsToDb, type MicrophoneSensitivity, type SignalState, type TrackerFrame } from "./tracking";
+import {
+  AdaptivePitchTracker,
+  rmsToDb,
+  type MicrophoneSensitivity,
+  type SignalState,
+  type TrackerFrame,
+} from "./tracking";
 import type { PitchTracePoint } from "../exercises/evaluation";
 
 export type { MicrophoneSensitivity } from "./tracking";
@@ -42,9 +48,15 @@ export class LivePitchState {
     private readonly acceptedLatchMs = 165,
   ) {}
 
-  update(point: Omit<PitchTracePoint, "midiFloat"> & { midiFloat?: number; frequencyHz?: number }): MicrophoneFrameBundle {
+  update(
+    point: Omit<PitchTracePoint, "midiFloat"> & { midiFloat?: number; frequencyHz?: number },
+  ): MicrophoneFrameBundle {
     const candidate = this.tracker.update(point) ?? undefined;
-    if (candidate && this.tracker.isOpen && (candidate.state === "attack" || candidate.state === "stable")) {
+    if (
+      candidate &&
+      this.tracker.isOpen &&
+      (candidate.state === "attack" || candidate.state === "stable")
+    ) {
       this.display = candidate;
       this.displaySeenAt = point.time;
     }
@@ -57,9 +69,15 @@ export class LivePitchState {
     return {
       time: point.time,
       signalState: this.tracker.lastState,
-      rawEstimate: point.midiFloat !== undefined && point.frequencyHz !== undefined
-        ? { frequencyHz: point.frequencyHz, midiFloat: point.midiFloat, clarity: point.clarity, rms: point.rms }
-        : undefined,
+      rawEstimate:
+        point.midiFloat !== undefined && point.frequencyHz !== undefined
+          ? {
+              frequencyHz: point.frequencyHz,
+              midiFloat: point.midiFloat,
+              clarity: point.clarity,
+              rms: point.rms,
+            }
+          : undefined,
       candidate,
       display: this.display ? { ...this.display, time: point.time } : undefined,
       accepted: this.accepted ? { ...this.accepted, time: point.time } : undefined,

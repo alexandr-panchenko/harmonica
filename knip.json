@@ -1,0 +1,14 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "entry": [
+    "src/score-import/main.tsx",
+    "tests/**/*.test.{ts,tsx}",
+    "tests/**/*.spec.{ts,tsx}",
+    "scripts/*.ts",
+    "tools/*.ts"
+  ],
+  "project": ["src/**/*.{ts,tsx}", "tests/**/*.{ts,tsx}", "scripts/**/*.ts", "tools/**/*.ts"],
+  "ignore": ["src/vendor/**"],
+  "ignoreDependencies": ["prettier"],
+  "ignoreExportsUsedInFile": true
+}

@@ -38,7 +38,11 @@ export interface ImprovisationConstraintCard {
   readonly category: "phrasing" | "rhythm" | "interval" | "ear";
   readonly prompt: string;
   readonly evaluationHint: string;
-  readonly checkPass: (playedMidis: readonly number[], rootMidi: number, scaleIntervals: readonly number[]) => {
+  readonly checkPass: (
+    playedMidis: readonly number[],
+    rootMidi: number,
+    scaleIntervals: readonly number[],
+  ) => {
     readonly passed: boolean;
     readonly feedback: string;
   };
@@ -82,7 +86,8 @@ export const SCALE_FORMULAS: readonly ScaleFormula[] = [
   {
     id: "major-pentatonic",
     label: "Major Pentatonic",
-    shortDescription: "Open 5-note melody scale without half-step tension—ideal for Kalimba & Harmonica.",
+    shortDescription:
+      "Open 5-note melody scale without half-step tension—ideal for Kalimba & Harmonica.",
     intervals: [0, 2, 4, 7, 9],
     characteristicIntervals: [0, 4, 7, 9],
     avoidIntervals: [1, 3, 5, 6, 8, 10, 11],
@@ -106,7 +111,8 @@ export const SCALE_FORMULAS: readonly ScaleFormula[] = [
   {
     id: "dorian",
     label: "Dorian Mode",
-    shortDescription: "Minor scale with a bright natural 6th—classic Celtic, jazz, and groove feel.",
+    shortDescription:
+      "Minor scale with a bright natural 6th—classic Celtic, jazz, and groove feel.",
     intervals: [0, 2, 3, 5, 7, 9, 10],
     characteristicIntervals: [0, 3, 7, 9],
     avoidIntervals: [1, 4, 6, 8, 11],
@@ -122,14 +128,19 @@ export const SCALE_FORMULAS: readonly ScaleFormula[] = [
   {
     id: "hijaz-klezmer",
     label: "Hijaz / Phrygian Dominant",
-    shortDescription: "Expressive augmented-2nd interval prized on Pontic Lyra and Eastern Mediterranean melodies.",
+    shortDescription:
+      "Expressive augmented-2nd interval prized on Pontic Lyra and Eastern Mediterranean melodies.",
     intervals: [0, 1, 4, 5, 7, 8, 10],
     characteristicIntervals: [0, 1, 4, 7],
     avoidIntervals: [2, 3, 6, 9, 11],
   },
 ] as const;
 
-export const ROOT_PITCH_CLASSES: readonly { readonly label: string; readonly semitone: number; readonly defaultMidi: number }[] = [
+export const ROOT_PITCH_CLASSES: readonly {
+  readonly label: string;
+  readonly semitone: number;
+  readonly defaultMidi: number;
+}[] = [
   { label: "C", semitone: 0, defaultMidi: 60 },
   { label: "C#", semitone: 1, defaultMidi: 61 },
   { label: "D", semitone: 2, defaultMidi: 62 },
@@ -149,7 +160,7 @@ export function getScaleFormula(scaleId: ScaleFormulaId): ScaleFormula {
 }
 
 export function isMidiInScale(midi: number, rootSemitone: number, formula: ScaleFormula): boolean {
-  const rel = ((midi - rootSemitone) % 12 + 12) % 12;
+  const rel = (((midi - rootSemitone) % 12) + 12) % 12;
   return formula.intervals.includes(rel);
 }
 
@@ -173,14 +184,21 @@ export const IMPROVISATION_CONSTRAINT_CARDS: readonly ImprovisationConstraintCar
     id: "resolve-to-tonic",
     title: "Homecoming Cadence",
     category: "phrasing",
-    prompt: "Play a 4-to-7 note phrase using only scale tones and land your final note on the root (tonic).",
-    evaluationHint: "Checks that every note belongs to the active scale and the last note resolves to the root pitch class.",
+    prompt:
+      "Play a 4-to-7 note phrase using only scale tones and land your final note on the root (tonic).",
+    evaluationHint:
+      "Checks that every note belongs to the active scale and the last note resolves to the root pitch class.",
     checkPass: (playedMidis, rootMidi, scaleIntervals) => {
       if (playedMidis.length < 4) {
-        return { passed: false, feedback: `Play at least 4 notes (${playedMidis.length}/4 captured).` };
+        return {
+          passed: false,
+          feedback: `Play at least 4 notes (${playedMidis.length}/4 captured).`,
+        };
       }
       const rootClass = ((rootMidi % 12) + 12) % 12;
-      const outOfScale = playedMidis.filter((m) => !scaleIntervals.includes(((m - rootClass) % 12 + 12) % 12));
+      const outOfScale = playedMidis.filter(
+        (m) => !scaleIntervals.includes((((m - rootClass) % 12) + 12) % 12),
+      );
       if (outOfScale.length > 0) {
         return {
           passed: false,
@@ -188,7 +206,7 @@ export const IMPROVISATION_CONSTRAINT_CARDS: readonly ImprovisationConstraintCar
         };
       }
       const lastMidi = playedMidis[playedMidis.length - 1]!;
-      if (((lastMidi - rootClass) % 12 + 12) % 12 !== 0) {
+      if ((((lastMidi - rootClass) % 12) + 12) % 12 !== 0) {
         return {
           passed: false,
           feedback: `Final note was ${midiToPitchName(lastMidi)}. Resolve your phrase on the root (${midiToPitchName(rootMidi)}).`,
@@ -204,16 +222,20 @@ export const IMPROVISATION_CONSTRAINT_CARDS: readonly ImprovisationConstraintCar
     id: "no-adjacent-repeat",
     title: "Flowing Motion (No Immediate Repeats)",
     category: "interval",
-    prompt: "Improvise at least 5 notes in the scale without repeating the exact same pitch twice in a row.",
+    prompt:
+      "Improvise at least 5 notes in the scale without repeating the exact same pitch twice in a row.",
     evaluationHint: "Encourages melodic contour instead of percussive single-note repetition.",
     checkPass: (playedMidis, rootMidi, scaleIntervals) => {
       if (playedMidis.length < 5) {
-        return { passed: false, feedback: `Play at least 5 notes (${playedMidis.length}/5 captured).` };
+        return {
+          passed: false,
+          feedback: `Play at least 5 notes (${playedMidis.length}/5 captured).`,
+        };
       }
       const rootClass = ((rootMidi % 12) + 12) % 12;
       for (let i = 0; i < playedMidis.length; i += 1) {
         const midi = playedMidis[i]!;
-        if (!scaleIntervals.includes(((midi - rootClass) % 12 + 12) % 12)) {
+        if (!scaleIntervals.includes((((midi - rootClass) % 12) + 12) % 12)) {
           return {
             passed: false,
             feedback: `${midiToPitchName(midi)} is outside the scale.`,
@@ -236,11 +258,15 @@ export const IMPROVISATION_CONSTRAINT_CARDS: readonly ImprovisationConstraintCar
     id: "stepwise-and-one-leap",
     title: "Stepwise Story + One Expressive Leap",
     category: "interval",
-    prompt: "Play 5+ scale notes containing at least one expressive leap (≥ 4 semitones) and mostly stepwise motion.",
+    prompt:
+      "Play 5+ scale notes containing at least one expressive leap (≥ 4 semitones) and mostly stepwise motion.",
     evaluationHint: "Balances singable steps with one memorable melodic jump.",
     checkPass: (playedMidis) => {
       if (playedMidis.length < 5) {
-        return { passed: false, feedback: `Play at least 5 notes (${playedMidis.length}/5 captured).` };
+        return {
+          passed: false,
+          feedback: `Play at least 5 notes (${playedMidis.length}/5 captured).`,
+        };
       }
       let leaps = 0;
       for (let i = 1; i < playedMidis.length; i += 1) {
@@ -250,7 +276,8 @@ export const IMPROVISATION_CONSTRAINT_CARDS: readonly ImprovisationConstraintCar
       if (leaps === 0) {
         return {
           passed: false,
-          feedback: "All motion was narrow steps—include at least one leap of a major 3rd (4 semitones) or wider.",
+          feedback:
+            "All motion was narrow steps—include at least one leap of a major 3rd (4 semitones) or wider.",
         };
       }
       return {
@@ -263,19 +290,24 @@ export const IMPROVISATION_CONSTRAINT_CARDS: readonly ImprovisationConstraintCar
     id: "question-and-answer",
     title: "Question (Non-Tonic) → Answer (Tonic)",
     category: "ear",
-    prompt: "Play a 6-note phrase where note #3 pauses on a non-root scale degree (question) and the final note lands on the root (answer).",
+    prompt:
+      "Play a 6-note phrase where note #3 pauses on a non-root scale degree (question) and the final note lands on the root (answer).",
     evaluationHint: "Teaches open vs. closed phrase endings by ear.",
     checkPass: (playedMidis, rootMidi) => {
       if (playedMidis.length < 6) {
-        return { passed: false, feedback: `Play at least 6 notes (${playedMidis.length}/6 captured).` };
+        return {
+          passed: false,
+          feedback: `Play at least 6 notes (${playedMidis.length}/6 captured).`,
+        };
       }
       const rootClass = ((rootMidi % 12) + 12) % 12;
-      const midClass = ((playedMidis[2]! - rootClass) % 12 + 12) % 12;
-      const endClass = ((playedMidis[playedMidis.length - 1]! - rootClass) % 12 + 12) % 12;
+      const midClass = (((playedMidis[2]! - rootClass) % 12) + 12) % 12;
+      const endClass = (((playedMidis[playedMidis.length - 1]! - rootClass) % 12) + 12) % 12;
       if (midClass === 0) {
         return {
           passed: false,
-          feedback: "Your 3rd note landed on the root—leave the middle 'question' open on a 2nd, 3rd, or 5th!",
+          feedback:
+            "Your 3rd note landed on the root—leave the middle 'question' open on a 2nd, 3rd, or 5th!",
         };
       }
       if (endClass !== 0) {
@@ -300,7 +332,8 @@ export const CALL_AND_RESPONSE_PROMPTS: readonly CallAndResponsePrompt[] = [
     rootPitch: "C4",
     scaleId: "major-pentatonic",
     callOffsets: [0, 2, 4, 7, 4],
-    instruction: "Listen to the 5-note Major Pentatonic call, then echo it back or answer with a phrase ending on C.",
+    instruction:
+      "Listen to the 5-note Major Pentatonic call, then echo it back or answer with a phrase ending on C.",
   },
   {
     id: "blues-bend-call",
@@ -318,7 +351,8 @@ export const CALL_AND_RESPONSE_PROMPTS: readonly CallAndResponsePrompt[] = [
     rootPitch: "A4",
     scaleId: "hijaz-klezmer",
     callOffsets: [0, 1, 4, 5, 4, 1, 0],
-    instruction: "Trace the augmented-2nd Hijaz motif on the fretless fingerboard or keyboard and resolve to A4.",
+    instruction:
+      "Trace the augmented-2nd Hijaz motif on the fretless fingerboard or keyboard and resolve to A4.",
   },
 ] as const;
 

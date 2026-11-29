@@ -157,7 +157,9 @@ export function EditorToolbar({
             type="button"
             disabled={!selectedEvent}
             onClick={onConvertNoteRest}
-            aria-label={selectedEvent?.kind === "rest" ? "Convert rest to note" : "Convert note to rest"}
+            aria-label={
+              selectedEvent?.kind === "rest" ? "Convert rest to note" : "Convert note to rest"
+            }
           >
             {selectedEvent?.kind === "rest" ? "♩ Rest → Note" : "— Note → Rest"}
           </button>
@@ -182,7 +184,9 @@ export function EditorToolbar({
           </button>
           <button
             type="button"
-            disabled={!selectedEvent || selectedEvent.kind !== "note" || (!canTie && !selectedEvent.tieOut)}
+            disabled={
+              !selectedEvent || selectedEvent.kind !== "note" || (!canTie && !selectedEvent.tieOut)
+            }
             aria-pressed={Boolean(selectedEvent?.tieOut)}
             className={selectedEvent?.tieOut ? "active" : ""}
             onClick={onToggleTie}
@@ -195,18 +199,10 @@ export function EditorToolbar({
       <div className="editor-toolbar-group" role="group" aria-label="Delete and range">
         <span className="toolbar-group-label">DELETE & RANGE</span>
         <div className="toolbar-btn-row">
-          <button
-            type="button"
-            disabled={!selectedEvent}
-            onClick={() => onDelete("close-gap")}
-          >
+          <button type="button" disabled={!selectedEvent} onClick={() => onDelete("close-gap")}>
             ⌫ Delete & close gap
           </button>
-          <button
-            type="button"
-            disabled={!selectedEvent}
-            onClick={() => onDelete("leave-rest")}
-          >
+          <button type="button" disabled={!selectedEvent} onClick={() => onDelete("leave-rest")}>
             — Delete & leave rest
           </button>
           <select
@@ -257,11 +253,7 @@ export function EditorToolbar({
           >
             Semi −1
           </button>
-          <button
-            type="button"
-            disabled={!hasSelection}
-            onClick={onCropToSelection}
-          >
+          <button type="button" disabled={!hasSelection} onClick={onCropToSelection}>
             Crop to selection
           </button>
         </div>

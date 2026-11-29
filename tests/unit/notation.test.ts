@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { layoutWrittenPitch, writtenPitchFromMidi } from "../../src/notation/layout";
 
-const pitch = (step: "C"|"D"|"E"|"F"|"G"|"A"|"B", octave: number, accidental?: "sharp"|"flat"|"natural") => ({ step, octave, accidental });
+const pitch = (
+  step: "C" | "D" | "E" | "F" | "G" | "A" | "B",
+  octave: number,
+  accidental?: "sharp" | "flat" | "natural",
+) => ({ step, octave, accidental });
 
 describe("treble staff notation", () => {
   test("uses diatonic positions from bottom-line E4", () => {
@@ -22,7 +26,7 @@ describe("treble staff notation", () => {
     expect(layoutWrittenPitch(writtenPitchFromMidi(97)).ledgerLines.length).toBeGreaterThan(3);
   });
   test("can spell chromatic pitches with flats for varied reading practice", () => {
-    expect(writtenPitchFromMidi(61,true)).toEqual({step:"D",octave:4,accidental:"flat"});
-    expect(writtenPitchFromMidi(61)).toEqual({step:"C",octave:4,accidental:"sharp"});
+    expect(writtenPitchFromMidi(61, true)).toEqual({ step: "D", octave: 4, accidental: "flat" });
+    expect(writtenPitchFromMidi(61)).toEqual({ step: "C", octave: 4, accidental: "sharp" });
   });
 });

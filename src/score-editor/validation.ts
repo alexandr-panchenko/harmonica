@@ -113,7 +113,7 @@ export function analyzeHarmonicaRange(
 
   return {
     profileId: profile.id,
-    holeCount: (profile.holeCount === 10 ? 10 : 12) as 10 | 12,
+    holeCount: profile.holeCount === 10 ? 10 : 12,
     minMidi,
     maxMidi,
     outOfRangeEventIds,

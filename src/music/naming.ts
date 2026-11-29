@@ -1,7 +1,15 @@
 import { noteName } from "./pitch";
 
 export type NamingSystem = "letters" | "solfege";
-const SOLFEGE: Record<string, string> = { C: "Do", D: "Re", E: "Mi", F: "Fa", G: "Sol", A: "La", B: "Si" };
+const SOLFEGE: Record<string, string> = {
+  C: "Do",
+  D: "Re",
+  E: "Mi",
+  F: "Fa",
+  G: "Sol",
+  A: "La",
+  B: "Si",
+};
 
 export function teachingNoteName(midi: number, system: NamingSystem, withOctave = true): string {
   const letters = noteName(midi);

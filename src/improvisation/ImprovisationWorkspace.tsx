@@ -34,8 +34,12 @@ export function ImprovisationWorkspace({
   const [instrumentId, setInstrumentId] = useState<PortableInstrumentId>(defaultInstrumentId);
   const [rootSemitone, setRootSemitone] = useState<number>(0);
   const [scaleId, setScaleId] = useState<ScaleFormulaId>("major-pentatonic");
-  const [activeConstraintId, setActiveConstraintId] = useState<string>(IMPROVISATION_CONSTRAINT_CARDS[0]!.id);
-  const [activeCallPromptId, setActiveCallPromptId] = useState<string>(CALL_AND_RESPONSE_PROMPTS[0]!.id);
+  const [activeConstraintId, setActiveConstraintId] = useState<string>(
+    IMPROVISATION_CONSTRAINT_CARDS[0]!.id,
+  );
+  const [activeCallPromptId, setActiveCallPromptId] = useState<string>(
+    CALL_AND_RESPONSE_PROMPTS[0]!.id,
+  );
   const [playedPhraseMidis, setPlayedPhraseMidis] = useState<number[]>([]);
   const [activeMidi, setActiveMidi] = useState<number | null>(60);
   const [continuousCentsOffset, setContinuousCentsOffset] = useState<number>(0);
@@ -46,17 +50,13 @@ export function ImprovisationWorkspace({
   const instrument = useMemo(() => getPortableInstrumentProfile(instrumentId), [instrumentId]);
   const scaleFormula = useMemo(() => getScaleFormula(scaleId), [scaleId]);
   const rootInfo = useMemo(
-    () => ROOT_PITCH_CLASSES.find((item) => item.semitone === rootSemitone) ?? ROOT_PITCH_CLASSES[0]!,
+    () =>
+      ROOT_PITCH_CLASSES.find((item) => item.semitone === rootSemitone) ?? ROOT_PITCH_CLASSES[0]!,
     [rootSemitone],
   );
   const scaleMidis = useMemo(
     () =>
-      buildScaleMidisInRange(
-        rootSemitone,
-        scaleFormula,
-        instrument.minMidi,
-        instrument.maxMidi,
-      ),
+      buildScaleMidisInRange(rootSemitone, scaleFormula, instrument.minMidi, instrument.maxMidi),
     [rootSemitone, scaleFormula, instrument],
   );
   const scalePitchClasses = useMemo(
@@ -65,16 +65,21 @@ export function ImprovisationWorkspace({
   );
 
   const activeConstraint = useMemo(
-    () => IMPROVISATION_CONSTRAINT_CARDS.find((c) => c.id === activeConstraintId) ?? IMPROVISATION_CONSTRAINT_CARDS[0]!,
+    () =>
+      IMPROVISATION_CONSTRAINT_CARDS.find((c) => c.id === activeConstraintId) ??
+      IMPROVISATION_CONSTRAINT_CARDS[0]!,
     [activeConstraintId],
   );
   const constraintEvaluation = useMemo(
-    () => activeConstraint.checkPass(playedPhraseMidis, rootInfo.defaultMidi, scaleFormula.intervals),
+    () =>
+      activeConstraint.checkPass(playedPhraseMidis, rootInfo.defaultMidi, scaleFormula.intervals),
     [activeConstraint, playedPhraseMidis, rootInfo.defaultMidi, scaleFormula.intervals],
   );
 
   const activeCallPrompt = useMemo(
-    () => CALL_AND_RESPONSE_PROMPTS.find((p) => p.id === activeCallPromptId) ?? CALL_AND_RESPONSE_PROMPTS[0]!,
+    () =>
+      CALL_AND_RESPONSE_PROMPTS.find((p) => p.id === activeCallPromptId) ??
+      CALL_AND_RESPONSE_PROMPTS[0]!,
     [activeCallPromptId],
   );
   const callPromptMidis = useMemo(() => buildCallPromptMidis(activeCallPrompt), [activeCallPrompt]);
@@ -86,7 +91,8 @@ export function ImprovisationWorkspace({
     }
     try {
       const AudioCtor =
-        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtor) return;
       if (!audioCtxRef.current) {
         audioCtxRef.current = new AudioCtor();
@@ -98,7 +104,12 @@ export function ImprovisationWorkspace({
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       const freq = 440 * Math.pow(2, (midi - 69) / 12);
-      osc.type = instrument.family === "kalimba" ? "sine" : instrument.family === "pontic-lyra" ? "sawtooth" : "triangle";
+      osc.type =
+        instrument.family === "kalimba"
+          ? "sine"
+          : instrument.family === "pontic-lyra"
+            ? "sawtooth"
+            : "triangle";
       osc.frequency.setValueAtTime(freq, ctx.currentTime);
       gain.gain.setValueAtTime(0.18, ctx.currentTime);
       gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + durationMs / 1000);
@@ -174,7 +185,8 @@ export function ImprovisationWorkspace({
           <span className="eyebrow">Ear-on-the-Fly &amp; Multi-Instrument Improvisation</span>
           <h3>Scale Explorer, Physical Projections &amp; Constraint Missions</h3>
           <p className="small-note">
-            See safe scale tones directly on your instrument&apos;s physical geometry (CanvasIR), practice call-and-response by ear, and complete phrasing missions.
+            See safe scale tones directly on your instrument&apos;s physical geometry (CanvasIR),
+            practice call-and-response by ear, and complete phrasing missions.
           </p>
         </div>
         <div className="improvisation-controls-row">
@@ -184,8 +196,7 @@ export function ImprovisationWorkspace({
               data-testid="improv-instrument-select"
               value={instrument.id}
               onChange={(e) => {
-                const nextId = e.target.value as PortableInstrumentId;
-                setInstrumentId(nextId);
+                setInstrumentId(e.target.value);
               }}
             >
               {PORTABLE_INSTRUMENTS.map((inst) => (
@@ -262,10 +273,17 @@ export function ImprovisationWorkspace({
             />
 
             {instrument.pitchControl === "continuous" && (
-              <div className="improv-continuous-pitch-bar" data-testid="improv-continuous-pitch-bar">
+              <div
+                className="improv-continuous-pitch-bar"
+                data-testid="improv-continuous-pitch-bar"
+              >
                 <label>
                   <span>
-                    Fretless Intonation / Micro-detune ({continuousCentsOffset > 0 ? `+${continuousCentsOffset}` : continuousCentsOffset}¢)
+                    Fretless Intonation / Micro-detune (
+                    {continuousCentsOffset > 0
+                      ? `+${continuousCentsOffset}`
+                      : continuousCentsOffset}
+                    ¢)
                   </span>
                   <input
                     type="range"
@@ -281,7 +299,7 @@ export function ImprovisationWorkspace({
 
             <div className="improv-scale-note-strip" data-testid="improv-scale-note-strip">
               {scaleMidis.slice(0, 14).map((midi) => {
-                const isRoot = ((midi - rootSemitone) % 12 + 12) % 12 === 0;
+                const isRoot = (((midi - rootSemitone) % 12) + 12) % 12 === 0;
                 const placement = getPrimaryInstrumentPlacement(instrument, midi);
                 return (
                   <button
@@ -299,7 +317,10 @@ export function ImprovisationWorkspace({
             </div>
 
             {activePlacement && activeMidi !== null && (
-              <div className="improv-active-placement-readout" data-testid="improv-active-placement-readout">
+              <div
+                className="improv-active-placement-readout"
+                data-testid="improv-active-placement-readout"
+              >
                 <span>
                   Active Note: <strong>{midiToPitchName(activeMidi)}</strong>
                 </span>
@@ -307,7 +328,8 @@ export function ImprovisationWorkspace({
                   Physical Action: <strong>{activePlacement.label}</strong>
                 </span>
                 <span>
-                  Articulation: <strong>{instrument.articulation}</strong> ({instrument.pitchControl})
+                  Articulation: <strong>{instrument.articulation}</strong> (
+                  {instrument.pitchControl})
                 </span>
               </div>
             )}

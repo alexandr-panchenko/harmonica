@@ -1,12 +1,18 @@
 import { useEffect, useRef, useState } from "react";
+import type { RecordingContext } from "canvas-ir";
+import { drawTextLayout, layoutText } from "@canvas-ir/text";
 import {
-  AccessibilityLayer,
-  EventRouter,
-  RecordingContext,
-  Renderer,
-  Scene,
-} from "../vendor/canvas-ir/index";
-import { drawTextLayout, layoutText } from "../vendor/canvas-ir-text/index";
+  type Board,
+  type Connector,
+  drawArrow,
+  fillFitted,
+  fixedTheme,
+  route,
+  snapControls,
+  snapSettings,
+  toMeta,
+} from "@canvas-ir/toolkit";
+import { BoardStage, useBoard } from "@canvas-ir/toolkit/react";
 import {
   type AgentArtifactProposalSummary,
   type BoardCardLayout,
@@ -17,7 +23,7 @@ import {
 import { drawPortableInstrumentToCanvasIr } from "../instruments/instrumentCanvasRenderer";
 import {
   PORTABLE_INSTRUMENTS,
-  getPortableInstrument,
+  getPortableInstrumentProfile,
 } from "../instruments/instrumentProfiles";
 import { formatWrittenPitch } from "../score-editor/EditableArrangement";
 import { CANONICAL_PPQ, type EditableArrangement } from "../score-editor/editorTypes";
@@ -50,398 +56,130 @@ export function InfiniteCanvasBoard({
   onPlayAudition,
   onOpenInSongPractice,
 }: InfiniteCanvasBoardProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [camera, setCamera] = useState({ x: 20, y: 10, zoom: 1 });
   const [showArtifactInspector, setShowArtifactInspector] = useState(false);
   const [artifactDraft, setArtifactDraft] = useState(() => collabDoc.toTaggedSource());
   const [artifactError, setArtifactError] = useState("");
   const [, setTick] = useState(0);
 
   const decoded = collabDoc.getDecodedState();
-  const activeInstrument = getPortableInstrument(decoded.activeInstrument);
+  const activeInstrument = getPortableInstrumentProfile(decoded.activeInstrument);
   const pendingProposal: AgentArtifactProposalSummary | undefined = collabDoc.pendingAgentProposal;
 
   const selectedEvent =
     arrangement.events.find((e) => e.id === selectedEventIds[0]) ?? arrangement.events[0];
+
+  const callbacksRef = useRef({
+    collabDoc,
+    onSelectEvent,
+    onDragPitchDiatonically,
+  });
+  callbacksRef.current = {
+    collabDoc,
+    onSelectEvent,
+    onDragPitchDiatonically,
+  };
+
+  const snapRef = useRef(snapControls());
+
+  const { refs, board } = useBoard({
+    board: {
+      theme: fixedTheme({
+        bg: dark ? "#1b1c1b" : "#f6f4ef",
+        panel: dark ? "#242624" : "#fffdf9",
+        text: dark ? "#f4f2ec" : "#252725",
+        muted: dark ? "#afb1aa" : "#676c67",
+        border: dark ? "#7a7f77" : "#8a8e88",
+        accent: dark ? "#9bc7ff" : "#1b5293",
+        hover: "#f59e0b",
+      }),
+      renderer: () => ({ background: dark ? "#1b1c1b" : "#f6f4ef" }),
+      snap: () => snapSettings(snapRef.current),
+      connectorStyle: {
+        look: "clean",
+        path: "curve",
+        dash: [5, 4],
+        head: "filled",
+        tail: "dot",
+      },
+      hooks: {
+        selected: (ids) => {
+          for (const id of ids) {
+            if (id.startsWith("canvas-note:")) {
+              callbacksRef.current.onSelectEvent(id.slice("canvas-note:".length));
+              return;
+            }
+          }
+        },
+        grab: (e) => {
+          const allIds = e.target ? [e.target, ...e.path] : [...e.path];
+          const noteGroup = allIds.find((id) => id.startsWith("canvas-note:"));
+          if (!noteGroup) return null;
+          const evId = noteGroup.slice("canvas-note:".length);
+          callbacksRef.current.onSelectEvent(evId);
+          const startY = e.point.y;
+          let lastY = startY;
+          return {
+            drag: (world) => {
+              lastY = world.y;
+            },
+            end: () => {
+              const deltaSteps = Math.round((startY - lastY) / 6);
+              if (deltaSteps !== 0) {
+                callbacksRef.current.onDragPitchDiatonically(evId, deltaSteps);
+              }
+            },
+          };
+        },
+        changed: ({ kind, ids }) => {
+          if (kind !== "moved") return;
+          for (const id of ids) {
+            const box = board?.boxOf(id);
+            if (box && id.startsWith("card-")) {
+              callbacksRef.current.collabDoc.moveBoardCard(
+                id,
+                Math.round(box.x),
+                Math.round(box.y),
+              );
+              setTick((t) => t + 1);
+            }
+          }
+        },
+      },
+    },
+    setup: (b) => {
+      b.viewport.setOptions({ minZoom: 0.45, maxZoom: 2.4 });
+      b.viewport.set({ zoom: 1, x: 20, y: 10 });
+    },
+  });
 
   // Keep artifact draft synchronized when not actively editing
   useEffect(() => {
     setArtifactDraft(collabDoc.toTaggedSource());
   }, [collabDoc, arrangement, decoded.activeInstrument]);
 
+  // Synchronize board scene groups and toolkit connectors whenever project state updates
   useEffect(() => {
-    const canvas = canvasRef.current;
-    const container = containerRef.current;
-    if (!canvas || !container) return;
-
-    const width = Math.max(640, container.clientWidth || 1100);
-    const height = Math.max(540, container.clientHeight || 660);
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
-    canvas.style.width = `${width}px`;
-    canvas.style.height = `${height}px`;
-
-    // Record the entire board into a CanvasIR RecordingContext
-    const rec = new RecordingContext();
-    const bgCol = dark ? "#1b1c1b" : "#f6f4ef";
-    const cardBg = dark ? "#242624" : "#fffdf9";
-    const headerBg = dark ? "#2c2f2c" : "#f0eee8";
-    const borderCol = dark ? "#7a7f77" : "#8a8e88";
-    const subtleBorder = dark ? "#454943" : "#d9d7d0";
-    const textCol = dark ? "#f4f2ec" : "#252725";
-    const mutedCol = dark ? "#afb1aa" : "#676c67";
-    const accentCol = dark ? "#9bc7ff" : "#1b5293";
-
-    // Subtle dot grid on the infinite surface
-    rec.beginGroup({ id: "board-grid", meta: { hit: false, snap: false } });
-    rec.fillStyle = subtleBorder;
-    for (let gx = -200; gx <= 1600; gx += 40) {
-      for (let gy = -100; gy <= 900; gy += 40) {
-        rec.fillRect(gx, gy, 2, 2);
-      }
-    }
-    rec.endGroup();
-
-    const cardsById = new Map<string, BoardCardLayout>(decoded.cards.map((c) => [c.id, c]));
-
-    // 1. Draw live edge-to-edge Connectors between cards
-    for (const conn of decoded.connectors) {
-      const fromCard = cardsById.get(conn.from);
-      const toCard = cardsById.get(conn.to);
-      if (!fromCard || !toCard) continue;
-      drawConnectorArrow(rec, conn, fromCard, toCard, accentCol, mutedCol);
-    }
-
-    // 2. Draw each Card on the board
-    for (const card of decoded.cards) {
-      rec.beginGroup({
-        id: card.id,
-        meta: {
-          role: "region",
-          label: `${card.title} card`,
-          cardId: card.id,
-          cardKind: card.kind,
-        },
-      });
-
-      // Card body shadow & frame
-      rec.beginPath();
-      rec.roundRect(card.x, card.y, card.w, card.h, 14);
-      rec.fillStyle = cardBg;
-      rec.fill();
-      rec.strokeStyle = borderCol;
-      rec.lineWidth = 1.5;
-      rec.stroke();
-
-      // Title bar (drag handle)
-      rec.beginGroup({
-        id: `${card.id}/titlebar`,
-        meta: {
-          role: "button",
-          label: `Drag ${card.title}`,
-          cardDragId: card.id,
-        },
-      });
-      rec.beginPath();
-      rec.roundRect(card.x + 1, card.y + 1, card.w - 2, TITLE_BAR_H, [13, 13, 0, 0]);
-      rec.fillStyle = headerBg;
-      rec.fill();
-      rec.fillStyle = subtleBorder;
-      rec.fillRect(card.x + 1, card.y + TITLE_BAR_H, card.w - 2, 1);
-
-      rec.font = `700 13px ${FONT}`;
-      rec.fillStyle = textCol;
-      rec.textAlign = "left";
-      rec.fillText(`❖ ${card.title}`, card.x + 14, card.y + 22);
-      rec.font = `600 10px ${FONT}`;
-      rec.fillStyle = mutedCol;
-      rec.textAlign = "right";
-      rec.fillText(`(${Math.round(card.x)}, ${Math.round(card.y)})`, card.x + card.w - 12, card.y + 21);
-      rec.endGroup();
-
-      const contentX = card.x + 14;
-      const contentY = card.y + TITLE_BAR_H + 12;
-      const contentW = card.w - 28;
-      const contentH = card.h - TITLE_BAR_H - 22;
-
-      if (card.kind === "source") {
-        const src = collabDoc.sourceProject;
-        rec.font = `700 13px ${FONT}`;
-        rec.fillStyle = textCol;
-        rec.textAlign = "left";
-        rec.fillText(src.provenance.fileName, contentX, contentY + 14);
-
-        rec.font = `500 11px ${FONT}`;
-        rec.fillStyle = mutedCol;
-        rec.fillText(
-          `${src.sourceSummary.format} · SHA-256 ${src.provenance.sha256.slice(0, 12)}…`,
-          contentX,
-          contentY + 32,
-        );
-        rec.fillText(
-          `Candidate: ${collabDoc.sourceCandidateId.slice(0, 28)}`,
-          contentX,
-          contentY + 48,
-        );
-
-        // Track inventory mini-pills
-        src.sourceSummary.inventory.slice(0, 4).forEach((inv, idx) => {
-          const py = contentY + 64 + idx * 34;
-          rec.beginPath();
-          rec.roundRect(contentX, py, contentW, 28, 7);
-          rec.fillStyle = headerBg;
-          rec.fill();
-          rec.strokeStyle = subtleBorder;
-          rec.lineWidth = 1;
-          rec.stroke();
-
-          rec.font = `700 11px ${FONT}`;
-          rec.fillStyle = textCol;
-          rec.fillText(inv.label.slice(0, 26), contentX + 8, py + 18);
-          rec.font = `600 10px ${FONT}`;
-          rec.fillStyle = mutedCol;
-          rec.textAlign = "right";
-          rec.fillText(
-            `${inv.noteCount}n · MIDI ${inv.minMidi}–${inv.maxMidi}`,
-            contentX + contentW - 8,
-            py + 18,
-          );
-          rec.textAlign = "left";
-        });
-      } else if (card.kind === "score") {
-        drawScoreAndTimingCard(
-          rec,
-          arrangement,
-          pendingProposal,
-          selectedEventIds,
-          playheadBeat,
-          contentX,
-          contentY,
-          contentW,
-          contentH,
-          dark,
-        );
-      } else if (card.kind === "instrument") {
-        drawPortableInstrumentToCanvasIr(rec, {
-          profile: activeInstrument,
-          x: card.x + 8,
-          y: card.y + TITLE_BAR_H + 4,
-          width: card.w - 16,
-          height: card.h - TITLE_BAR_H - 12,
-          targetMidi: selectedEvent?.midi,
-          dark,
-        });
-      } else if (card.kind === "lyrics") {
-        // Render rich text lyrics using @canvas-ir/text (Pretext line-breaking engine)
-        const blocks = [
-          {
-            type: "heading" as const,
-            level: 3 as const,
-            content: [`Lyrics · ${arrangement.title}`],
-          },
-          ...decoded.lyrics.map((line) => ({
-            type: "paragraph" as const,
-            content: [line],
-          })),
-          {
-            type: "paragraph" as const,
-            content: [
-              {
-                text: "Tip: Use the Agent Dock below to refine lyrics or simplify leaps via ml-collab-codec.",
-                italic: true,
-              },
-            ],
-          },
-        ];
-        try {
-          const layout = layoutText(
-            { blocks },
-            {
-              container: { x: contentX, y: contentY, width: contentW },
-              theme: {
-                fontFamily: FONT,
-                fontSize: 13,
-                color: textCol,
-              },
-            },
-          );
-          drawTextLayout(rec, layout);
-        } catch {
-          // Fallback if OffscreenCanvas font metrics unavailable in headless env
-          rec.font = `600 12px ${FONT}`;
-          rec.fillStyle = textCol;
-          rec.textAlign = "left";
-          decoded.lyrics.forEach((line, idx) => {
-            rec.fillText(line, contentX, contentY + 20 + idx * 22);
-          });
-        }
-      }
-
-      rec.endGroup();
-    }
-
-    const scene = new Scene(rec.getDocument());
-    const viewMatrix = {
-      a: camera.zoom * dpr,
-      b: 0,
-      c: 0,
-      d: camera.zoom * dpr,
-      e: camera.x * dpr,
-      f: camera.y * dpr,
-    };
-    const cssViewMatrix = {
-      a: camera.zoom,
-      b: 0,
-      c: 0,
-      d: camera.zoom,
-      e: camera.x,
-      f: camera.y,
-    };
-
-    const ctx2d = canvas.getContext("2d");
-    if (ctx2d) {
-      const renderer = new Renderer(scene, ctx2d, { background: bgCol });
-      renderer.setView(viewMatrix, canvas.width, canvas.height);
-      renderer.render();
-    }
-
-    // Build DOM Accessibility Mirror over the canvas via CanvasIR AccessibilityLayer
-    const a11y = new AccessibilityLayer(scene, container);
-    a11y.setView(cssViewMatrix);
-    a11y.update();
-
-    const router = new EventRouter(scene, { view: cssViewMatrix });
-    let dragState:
-      | { kind: "card"; cardId: string; startWorldX: number; startWorldY: number; origX: number; origY: number }
-      | { kind: "note"; eventId: string; startClientY: number }
-      | { kind: "pan"; startClientX: number; startClientY: number; origCamX: number; origCamY: number }
-      | null = null;
-
-    const toWorld = (clientX: number, clientY: number) => {
-      const rect = canvas.getBoundingClientRect();
-      const sx = clientX - rect.left;
-      const sy = clientY - rect.top;
-      return {
-        x: (sx - camera.x) / camera.zoom,
-        y: (sy - camera.y) / camera.zoom,
-        sx,
-        sy,
-      };
-    };
-
-    const onPointerDown = (e: PointerEvent) => {
-      const pt = toWorld(e.clientX, e.clientY);
-      router.pointerDown({ x: pt.sx, y: pt.sy });
-      const hits = scene.hitTest({ x: pt.x, y: pt.y });
-
-      // Check if user hit a note on the canvas score or timing lane
-      for (const h of hits) {
-        for (const gId of h.groups) {
-          if (gId.startsWith("canvas-note:")) {
-            const evId = gId.slice("canvas-note:".length);
-            onSelectEvent(evId);
-            canvas.setPointerCapture(e.pointerId);
-            dragState = { kind: "note", eventId: evId, startClientY: e.clientY };
-            return;
-          }
-          if (gId.endsWith("/titlebar")) {
-            const cardId = gId.replace("/titlebar", "");
-            const card = cardsById.get(cardId);
-            if (card) {
-              canvas.setPointerCapture(e.pointerId);
-              dragState = {
-                kind: "card",
-                cardId,
-                startWorldX: pt.x,
-                startWorldY: pt.y,
-                origX: card.x,
-                origY: card.y,
-              };
-              return;
-            }
-          }
-        }
-      }
-
-      // Otherwise pan the infinite board
-      canvas.setPointerCapture(e.pointerId);
-      dragState = {
-        kind: "pan",
-        startClientX: e.clientX,
-        startClientY: e.clientY,
-        origCamX: camera.x,
-        origCamY: camera.y,
-      };
-    };
-
-    const onPointerMove = (e: PointerEvent) => {
-      const pt = toWorld(e.clientX, e.clientY);
-      router.pointerMove({ x: pt.sx, y: pt.sy });
-      if (!dragState) return;
-
-      if (dragState.kind === "pan") {
-        const panDrag = dragState;
-        setCamera((prev) => ({
-          ...prev,
-          x: panDrag.origCamX + (e.clientX - panDrag.startClientX),
-          y: panDrag.origCamY + (e.clientY - panDrag.startClientY),
-        }));
-      } else if (dragState.kind === "card") {
-        const nx = dragState.origX + (pt.x - dragState.startWorldX);
-        const ny = dragState.origY + (pt.y - dragState.startWorldY);
-        collabDoc.moveBoardCard(dragState.cardId, nx, ny);
-        setTick((t) => t + 1);
-      }
-    };
-
-    const onPointerUp = (e: PointerEvent) => {
-      const pt = toWorld(e.clientX, e.clientY);
-      router.pointerUp({ x: pt.sx, y: pt.sy });
-      if (canvas.hasPointerCapture(e.pointerId)) {
-        canvas.releasePointerCapture(e.pointerId);
-      }
-      if (dragState?.kind === "note") {
-        const dy = dragState.startClientY - e.clientY;
-        const deltaSteps = Math.round(dy / 6);
-        if (deltaSteps !== 0) {
-          onDragPitchDiatonically(dragState.eventId, deltaSteps);
-        }
-      }
-      dragState = null;
-    };
-
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.1 : 0.9;
-      setCamera((prev) => {
-        const nextZoom = Math.max(0.45, Math.min(2.4, Math.round(prev.zoom * factor * 100) / 100));
-        return { ...prev, zoom: nextZoom };
-      });
-    };
-
-    canvas.addEventListener("pointerdown", onPointerDown);
-    canvas.addEventListener("pointermove", onPointerMove);
-    canvas.addEventListener("pointerup", onPointerUp);
-    canvas.addEventListener("wheel", onWheel, { passive: false });
-
-    return () => {
-      a11y.dispose();
-      canvas.removeEventListener("pointerdown", onPointerDown);
-      canvas.removeEventListener("pointermove", onPointerMove);
-      canvas.removeEventListener("pointerup", onPointerUp);
-      canvas.removeEventListener("wheel", onWheel);
-    };
+    if (!board) return;
+    populateToolkitBoard(board, {
+      collabDoc,
+      decoded,
+      arrangement,
+      activeInstrument,
+      pendingProposal,
+      selectedEventIds,
+      playheadBeat,
+      dark,
+    });
   }, [
+    board,
     collabDoc,
+    decoded,
     arrangement,
+    activeInstrument,
+    pendingProposal,
     selectedEventIds,
     playheadBeat,
     dark,
-    camera,
-    decoded.activeInstrument,
-    pendingProposal,
   ]);
 
   const triggerAgentSkill = (skill: BuiltInAgentSkill) => {
@@ -455,10 +193,10 @@ export function InfiniteCanvasBoard({
 
   return (
     <section className="infinite-canvas-workspace" aria-label="CanvasIR 2D Workspace">
-      {/* Floating HUD Top Bar over the zoomable CanvasIR board */}
+      {/* Floating HUD Top Bar over the zoomable @canvas-ir/toolkit Board */}
       <div className="canvas-hud-topbar">
         <div className="hud-cluster">
-          <span className="hud-badge">CanvasIR 2D + ml-collab-codec</span>
+          <span className="hud-badge">CanvasIR Toolkit + ml-collab-codec</span>
           <label className="hud-instrument-picker">
             <span>Instrument</span>
             <select
@@ -479,38 +217,31 @@ export function InfiniteCanvasBoard({
         </div>
 
         <div className="hud-cluster" role="group" aria-label="Camera presets">
-          <button
-            type="button"
-            onClick={() => setCamera({ x: 20, y: 10, zoom: 1 })}
-          >
+          <button type="button" onClick={() => board?.viewport.set({ zoom: 1, x: 20, y: 10 })}>
             Overview (100%)
           </button>
           <button
             type="button"
-            onClick={() => setCamera({ x: -370, y: -15, zoom: 1.25 })}
+            onClick={() => board?.viewport.set({ zoom: 1.25, x: -370, y: -15 })}
           >
             Focus Score
           </button>
           <button
             type="button"
-            onClick={() => setCamera({ x: -370, y: -330, zoom: 1.25 })}
+            onClick={() => board?.viewport.set({ zoom: 1.25, x: -370, y: -330 })}
           >
             Focus Instrument
           </button>
           <button
             type="button"
-            onClick={() =>
-              setCamera((c) => ({ ...c, zoom: Math.min(2.4, Math.round((c.zoom + 0.15) * 100) / 100) }))
-            }
+            onClick={() => board?.viewport.zoomAt(1.15, { x: 480, y: 280 })}
             aria-label="Zoom in canvas"
           >
             +
           </button>
           <button
             type="button"
-            onClick={() =>
-              setCamera((c) => ({ ...c, zoom: Math.max(0.45, Math.round((c.zoom - 0.15) * 100) / 100) }))
-            }
+            onClick={() => board?.viewport.zoomAt(1 / 1.15, { x: 480, y: 280 })}
             aria-label="Zoom out canvas"
           >
             −
@@ -535,13 +266,9 @@ export function InfiniteCanvasBoard({
         </div>
       </div>
 
-      {/* Main Zoomable CanvasIR Board */}
-      <div className="canvas-ir-stage-container" ref={containerRef}>
-        <canvas
-          ref={canvasRef}
-          data-testid="canvas-ir-board"
-          aria-label="Interactive 2D music desktop canvas"
-        />
+      {/* Main Zoomable @canvas-ir/toolkit BoardStage (board canvas + cards layer + overlay canvas) */}
+      <div className="canvas-ir-stage-container">
+        <BoardStage refs={refs} style={{ width: "100%", height: "100%", minHeight: "540px" }} />
 
         {/* Tagged Artifact Inspector Drawer (`ml-collab-codec` readable tagged source <-> JSON) */}
         {showArtifactInspector && (
@@ -551,10 +278,7 @@ export function InfiniteCanvasBoard({
                 <span className="eyebrow">ML-COLLAB-CODEC ARTIFACT · REV {collabDoc.revision}</span>
                 <h3>Readable Tagged Source (&lt;project&gt;)</h3>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowArtifactInspector(false)}
-              >
+              <button type="button" onClick={() => setShowArtifactInspector(false)}>
                 Close
               </button>
             </div>
@@ -594,10 +318,7 @@ export function InfiniteCanvasBoard({
               >
                 Propose Artifact Diff (proposeEdit)
               </button>
-              <button
-                type="button"
-                onClick={() => setArtifactDraft(collabDoc.toTaggedSource())}
-              >
+              <button type="button" onClick={() => setArtifactDraft(collabDoc.toTaggedSource())}>
                 Reset to current revision
               </button>
             </div>
@@ -619,28 +340,16 @@ export function InfiniteCanvasBoard({
             </b>
           </span>
           <div className="agent-skill-buttons" role="group" aria-label="Agent artifact actions">
-            <button
-              type="button"
-              onClick={() => triggerAgentSkill("fit-instrument-range")}
-            >
+            <button type="button" onClick={() => triggerAgentSkill("fit-instrument-range")}>
               ★ Fit to {activeInstrument.shortName} range
             </button>
-            <button
-              type="button"
-              onClick={() => triggerAgentSkill("simplify-melody")}
-            >
+            <button type="button" onClick={() => triggerAgentSkill("simplify-melody")}>
               ★ Simplify wide leaps
             </button>
-            <button
-              type="button"
-              onClick={() => triggerAgentSkill("transpose-up-2")}
-            >
+            <button type="button" onClick={() => triggerAgentSkill("transpose-up-2")}>
               ★ Transpose +2 semitones
             </button>
-            <button
-              type="button"
-              onClick={() => triggerAgentSkill("humanize-lyrics")}
-            >
+            <button type="button" onClick={() => triggerAgentSkill("humanize-lyrics")}>
               ★ Refine B1 lyrics
             </button>
           </div>
@@ -685,66 +394,329 @@ export function InfiniteCanvasBoard({
   );
 }
 
-function drawConnectorArrow(
-  ctx: RecordingContext,
+interface PopulateToolkitBoardArgs {
+  readonly collabDoc: CollabProjectDocument;
+  readonly decoded: ReturnType<CollabProjectDocument["getDecodedState"]>;
+  readonly arrangement: EditableArrangement;
+  readonly activeInstrument: ReturnType<typeof getPortableInstrumentProfile>;
+  readonly pendingProposal: AgentArtifactProposalSummary | undefined;
+  readonly selectedEventIds: string[];
+  readonly playheadBeat: number | undefined;
+  readonly dark: boolean;
+}
+
+function populateToolkitBoard(board: Board, args: PopulateToolkitBoardArgs): void {
+  const {
+    collabDoc,
+    decoded,
+    arrangement,
+    activeInstrument,
+    pendingProposal,
+    selectedEventIds,
+    playheadBeat,
+    dark,
+  } = args;
+
+  const cardBg = dark ? "#242624" : "#fffdf9";
+  const headerBg = dark ? "#2c2f2c" : "#f0eee8";
+  const borderCol = dark ? "#7a7f77" : "#8a8e88";
+  const subtleBorder = dark ? "#454943" : "#d9d7d0";
+  const textCol = dark ? "#f4f2ec" : "#252725";
+  const mutedCol = dark ? "#afb1aa" : "#676c67";
+  const accentCol = dark ? "#9bc7ff" : "#1b5293";
+
+  const selectedEvent =
+    arrangement.events.find((e) => e.id === selectedEventIds[0]) ?? arrangement.events[0];
+
+  // 1. Subtle dot grid on the infinite surface
+  board.drawGroup(
+    "board-grid",
+    (rec) => {
+      rec.fillStyle = subtleBorder;
+      for (let gx = -200; gx <= 1600; gx += 40) {
+        for (let gy = -100; gy <= 900; gy += 40) {
+          rec.fillRect(gx, gy, 2, 2);
+        }
+      }
+    },
+    { hit: false, snap: false },
+  );
+
+  // 2. Draw each Card into the toolkit Board using board.drawGroup
+  for (const card of decoded.cards) {
+    board.drawGroup(
+      card.id,
+      (rec) => {
+        drawToolkitCard(rec, card, {
+          collabDoc,
+          decoded,
+          arrangement,
+          activeInstrument,
+          pendingProposal,
+          selectedEventIds,
+          selectedEvent,
+          playheadBeat,
+          dark,
+          cardBg,
+          headerBg,
+          borderCol,
+          subtleBorder,
+          textCol,
+          mutedCol,
+        });
+      },
+      {
+        role: "region",
+        label: `${card.title} card`,
+        cardId: card.id,
+        cardKind: card.kind,
+      },
+    );
+  }
+
+  // 3. Route and draw live edge-to-edge Connectors using @canvas-ir/toolkit connectors (route, drawArrow, toMeta)
+  for (const conn of decoded.connectors) {
+    drawToolkitConnectorOnBoard(board, conn, accentCol, cardBg, mutedCol);
+  }
+
+  board.adoptConnectors();
+  board.render();
+}
+
+function drawToolkitConnectorOnBoard(
+  board: Board,
   conn: BoardConnectorLayout,
-  from: BoardCardLayout,
-  to: BoardCardLayout,
   accentCol: string,
-  mutedCol: string,
-) {
-  ctx.beginGroup({
-    id: conn.id,
-    meta: { role: "img", label: `Connector ${conn.label}`, from: conn.from, to: conn.to },
+  labelBg: string,
+  labelCol: string,
+): void {
+  const tkConnector: Connector = {
+    kind: "arrow",
+    from: { key: `board:${conn.from}`, x: 0, y: 0 },
+    to: { key: `board:${conn.to}`, x: 0, y: 0 },
+    bend: 0.1,
+    color: accentCol,
+    seed: conn.id.length * 41 + 7,
+    ...(conn.label ? { word: conn.label } : {}),
+    style: {
+      look: "clean",
+      path: "curve",
+      dash: [5, 4],
+      head: "filled",
+      tail: "dot",
+      width: 2,
+      labelColor: labelCol,
+      labelBackground: labelBg,
+      labelSize: 11,
+      gap: 6,
+    },
+  };
+  const { from, to, across } = route(tkConnector, (key) => board.boxOf(key));
+  const kept: Connector = {
+    ...tkConnector,
+    from: { ...tkConnector.from, x: from.x, y: from.y },
+    to: { ...(tkConnector.to ?? tkConnector.from), x: to.x, y: to.y },
+  };
+  board.drawGroup(conn.id, (ctx) => drawArrow(ctx, from, to, tkConnector, across), {
+    role: "img",
+    label: `Connector ${conn.label || conn.id}`,
+    connector: toMeta(kept),
   });
+}
 
-  const fromCx = from.x + from.w / 2;
-  const fromCy = from.y + from.h / 2;
-  const toCx = to.x + to.w / 2;
-  const toCy = to.y + to.h / 2;
+interface DrawCardContext {
+  readonly collabDoc: CollabProjectDocument;
+  readonly decoded: ReturnType<CollabProjectDocument["getDecodedState"]>;
+  readonly arrangement: EditableArrangement;
+  readonly activeInstrument: ReturnType<typeof getPortableInstrumentProfile>;
+  readonly pendingProposal: AgentArtifactProposalSummary | undefined;
+  readonly selectedEventIds: string[];
+  readonly selectedEvent: EditableArrangement["events"][number] | undefined;
+  readonly playheadBeat: number | undefined;
+  readonly dark: boolean;
+  readonly cardBg: string;
+  readonly headerBg: string;
+  readonly borderCol: string;
+  readonly subtleBorder: string;
+  readonly textCol: string;
+  readonly mutedCol: string;
+}
 
-  let x1 = fromCx;
-  let y1 = fromCy;
-  let x2 = toCx;
-  let y2 = toCy;
+function drawToolkitCard(rec: RecordingContext, card: BoardCardLayout, ctx: DrawCardContext): void {
+  const {
+    collabDoc,
+    decoded,
+    arrangement,
+    activeInstrument,
+    pendingProposal,
+    selectedEventIds,
+    selectedEvent,
+    playheadBeat,
+    dark,
+    cardBg,
+    headerBg,
+    borderCol,
+    subtleBorder,
+    textCol,
+    mutedCol,
+  } = ctx;
 
-  if (Math.abs(toCx - fromCx) > Math.abs(toCy - fromCy)) {
-    x1 = toCx > fromCx ? from.x + from.w : from.x;
-    x2 = toCx > fromCx ? to.x : to.x + to.w;
-  } else {
-    y1 = toCy > fromCy ? from.y + from.h : from.y;
-    y2 = toCy > fromCy ? to.y : to.y + to.h;
+  // Card body frame
+  rec.beginPath();
+  rec.roundRect(card.x, card.y, card.w, card.h, 14);
+  rec.fillStyle = cardBg;
+  rec.fill();
+  rec.strokeStyle = borderCol;
+  rec.lineWidth = 1.5;
+  rec.stroke();
+
+  // Title bar (drag handle)
+  rec.beginGroup({
+    id: `${card.id}/titlebar`,
+    meta: {
+      role: "button",
+      label: `Drag ${card.title}`,
+      cardDragId: card.id,
+    },
+  });
+  rec.beginPath();
+  rec.roundRect(card.x + 1, card.y + 1, card.w - 2, TITLE_BAR_H, [13, 13, 0, 0]);
+  rec.fillStyle = headerBg;
+  rec.fill();
+  rec.fillStyle = subtleBorder;
+  rec.fillRect(card.x + 1, card.y + TITLE_BAR_H, card.w - 2, 1);
+
+  rec.fillStyle = textCol;
+  fillFitted(
+    rec,
+    `❖ ${card.title}`,
+    { x: card.x + 14, y: card.y + 8, width: card.w - 110, height: 18 },
+    { font: FONT, weight: "700", min: 10, max: 13, align: "start", wrap: false },
+  );
+  rec.font = `600 10px ${FONT}`;
+  rec.fillStyle = mutedCol;
+  rec.textAlign = "right";
+  rec.fillText(`(${Math.round(card.x)}, ${Math.round(card.y)})`, card.x + card.w - 12, card.y + 21);
+  rec.textAlign = "start";
+  rec.endGroup();
+
+  const contentX = card.x + 14;
+  const contentY = card.y + TITLE_BAR_H + 12;
+  const contentW = card.w - 28;
+  const contentH = card.h - TITLE_BAR_H - 22;
+
+  if (card.kind === "source") {
+    const src = collabDoc.sourceProject;
+    rec.fillStyle = textCol;
+    fillFitted(
+      rec,
+      src.provenance.fileName,
+      { x: contentX, y: contentY, width: contentW, height: 18 },
+      { font: FONT, weight: "700", min: 10, max: 13, align: "start", wrap: false },
+    );
+
+    rec.font = `500 11px ${FONT}`;
+    rec.fillStyle = mutedCol;
+    rec.textAlign = "left";
+    rec.fillText(
+      `${src.sourceSummary.format} · SHA-256 ${src.provenance.sha256.slice(0, 12)}…`,
+      contentX,
+      contentY + 32,
+    );
+    rec.fillText(`Candidate: ${collabDoc.sourceCandidateId.slice(0, 28)}`, contentX, contentY + 48);
+
+    // Track inventory mini-pills
+    src.sourceSummary.inventory.slice(0, 4).forEach((inv, idx) => {
+      const py = contentY + 64 + idx * 34;
+      rec.beginPath();
+      rec.roundRect(contentX, py, contentW, 28, 7);
+      rec.fillStyle = headerBg;
+      rec.fill();
+      rec.strokeStyle = subtleBorder;
+      rec.lineWidth = 1;
+      rec.stroke();
+
+      rec.font = `700 11px ${FONT}`;
+      rec.fillStyle = textCol;
+      rec.fillText(inv.label.slice(0, 26), contentX + 8, py + 18);
+      rec.font = `600 10px ${FONT}`;
+      rec.fillStyle = mutedCol;
+      rec.textAlign = "right";
+      rec.fillText(
+        `${inv.noteCount}n · MIDI ${inv.minMidi}–${inv.maxMidi}`,
+        contentX + contentW - 8,
+        py + 18,
+      );
+      rec.textAlign = "left";
+    });
+  } else if (card.kind === "score") {
+    drawScoreAndTimingCard(
+      rec,
+      arrangement,
+      pendingProposal,
+      selectedEventIds,
+      playheadBeat,
+      contentX,
+      contentY,
+      contentW,
+      contentH,
+      dark,
+    );
+  } else if (card.kind === "instrument") {
+    drawPortableInstrumentToCanvasIr(rec, {
+      profile: activeInstrument,
+      x: card.x + 8,
+      y: card.y + TITLE_BAR_H + 4,
+      width: card.w - 16,
+      height: card.h - TITLE_BAR_H - 12,
+      targetMidi: selectedEvent?.midi,
+      dark,
+    });
+  } else if (card.kind === "lyrics") {
+    // Render rich text lyrics using @canvas-ir/text (Pretext line-breaking engine)
+    const blocks = [
+      {
+        type: "heading" as const,
+        level: 3 as const,
+        content: [`Lyrics · ${arrangement.title}`],
+      },
+      ...decoded.lyrics.map((line) => ({
+        type: "paragraph" as const,
+        content: [line],
+      })),
+      {
+        type: "paragraph" as const,
+        content: [
+          {
+            text: "Tip: Use the Agent Dock below to refine lyrics or simplify leaps via ml-collab-codec.",
+            italic: true,
+          },
+        ],
+      },
+    ];
+    try {
+      const layout = layoutText(
+        { blocks },
+        {
+          container: { x: contentX, y: contentY, width: contentW },
+          theme: {
+            fontFamily: FONT,
+            fontSize: 13,
+            color: textCol,
+          },
+        },
+      );
+      drawTextLayout(rec, layout);
+    } catch {
+      rec.fillStyle = textCol;
+      fillFitted(
+        rec,
+        decoded.lyrics.join("\n"),
+        { x: contentX, y: contentY, width: contentW, height: contentH },
+        { font: FONT, weight: "600", min: 10, max: 13, align: "start" },
+      );
+    }
   }
-
-  const midX = (x1 + x2) / 2;
-  const midY = (y1 + y2) / 2;
-
-  ctx.beginPath();
-  ctx.moveTo(x1, y1);
-  ctx.quadraticCurveTo(midX, y1, x2, y2);
-  ctx.strokeStyle = accentCol;
-  ctx.lineWidth = 2;
-  ctx.setLineDash([5, 4]);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  // Arrowhead at (x2, y2)
-  const angle = Math.atan2(y2 - y1, x2 - midX);
-  ctx.beginPath();
-  ctx.moveTo(x2, y2);
-  ctx.lineTo(x2 - 9 * Math.cos(angle - 0.4), y2 - 9 * Math.sin(angle - 0.4));
-  ctx.lineTo(x2 - 9 * Math.cos(angle + 0.4), y2 - 9 * Math.sin(angle + 0.4));
-  ctx.closePath();
-  ctx.fillStyle = accentCol;
-  ctx.fill();
-
-  if (conn.label) {
-    ctx.font = `600 10px ${FONT}`;
-    ctx.fillStyle = mutedCol;
-    ctx.textAlign = "center";
-    ctx.fillText(conn.label, midX, midY - 6);
-  }
-  ctx.endGroup();
 }
 
 function drawScoreAndTimingCard(
@@ -779,7 +751,7 @@ function drawScoreAndTimingCard(
   }
 
   // Clef & meter header
-  ctx.font = `700 22px Georgia, serif`;
+  ctx.font = "700 22px Georgia, serif";
   ctx.fillStyle = textCol;
   ctx.textAlign = "left";
   ctx.fillText("G", x + 10, staffTop + 31);
@@ -821,8 +793,7 @@ function drawScoreAndTimingCard(
     const isSelected = selectedSet.has(ev.id);
     const proposedEv = proposalById.get(ev.id);
     const hasProposalDiff =
-      proposedEv &&
-      (proposedEv.midi !== ev.midi || proposedEv.durationTick !== ev.durationTick);
+      proposedEv && (proposedEv.midi !== ev.midi || proposedEv.durationTick !== ev.durationTick);
 
     ctx.beginGroup({
       id: `canvas-note:${ev.id}`,
@@ -913,12 +884,14 @@ function drawScoreAndTimingCard(
     ctx.lineWidth = isSelected || hasProposalDiff ? 2 : 1;
     ctx.stroke();
 
-    ctx.font = `700 10px ${FONT}`;
     ctx.fillStyle = textCol;
-    ctx.textAlign = "left";
-    const blockLabel =
-      ev.kind === "note" ? formatWrittenPitch(ev.writtenPitch, ev.midi) : "Rest";
-    ctx.fillText(blockLabel, nx + 5, laneTop + laneH / 2 + 3);
+    const blockLabel = ev.kind === "note" ? formatWrittenPitch(ev.writtenPitch, ev.midi) : "Rest";
+    fillFitted(
+      ctx,
+      blockLabel,
+      { x: nx + 4, y: laneTop + 8, width: Math.max(12, nw - 8), height: laneH - 16 },
+      { font: FONT, weight: "700", min: 8, max: 11, align: "start", wrap: false },
+    );
 
     ctx.endGroup();
   }

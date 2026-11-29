@@ -15,7 +15,8 @@ export class ReferencePlaybackSession {
   }
 
   positionBeat(audioTime: number): number {
-    const elapsedBeats = Math.max(0, audioTime - this.state.startedAtAudioTime) * this.state.tempoQpm / 60;
+    const elapsedBeats =
+      (Math.max(0, audioTime - this.state.startedAtAudioTime) * this.state.tempoQpm) / 60;
     return Math.min(this.state.endBeat, this.state.startedAtBeat + elapsedBeats);
   }
 

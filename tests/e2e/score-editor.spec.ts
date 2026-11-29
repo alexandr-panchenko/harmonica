@@ -160,7 +160,10 @@ test("visual correction editor workflow: import, candidate selection, drag pitch
   await expect(hitboxes).toHaveCount(6);
 
   // 10. Validate 10-hole / 12-hole range warnings (MIDI 88 is out of 10-hole C range)
-  await page.getByRole("group", { name: "Editor harmonica profile" }).getByRole("button", { name: "10-hole C" }).click();
+  await page
+    .getByRole("group", { name: "Editor harmonica profile" })
+    .getByRole("button", { name: "10-hole C" })
+    .click();
   await expect(page.getByTestId("validation-OUT_OF_HARMONICA_RANGE")).toBeVisible();
 
   // 11. Keyboard navigation and pitch editing
@@ -185,8 +188,8 @@ test("visual correction editor workflow: import, candidate selection, drag pitch
       page.getByRole("button", { name: buttonLabel }).click(),
     ]);
     const path = await download.path();
-    expect(path).toBeTruthy();
-    return readFileSync(path!);
+    if (!path) throw new Error("Expected download path");
+    return readFileSync(path);
   };
 
   const abc1 = await downloadBytes("Download ABC");
@@ -310,4 +313,3 @@ test("CanvasIR 2D Workspace, ml-collab-codec <project> artifact diff, Multi-Inst
   await page.getByTestId("improv-send-phrase-to-editor-btn").click();
   await expect(page.getByRole("region", { name: "Editable score notation" })).toBeVisible();
 });
-
