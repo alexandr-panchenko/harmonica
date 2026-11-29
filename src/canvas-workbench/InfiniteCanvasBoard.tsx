@@ -20,11 +20,13 @@ import {
   type BuiltInAgentSkill,
   type CollabProjectDocument,
 } from "../collab/portableInstrumentsSchema";
+import { useWebMidi } from "../audio/useWebMidi";
 import { drawPortableInstrumentToCanvasIr } from "../instruments/instrumentCanvasRenderer";
 import {
   PORTABLE_INSTRUMENTS,
   getPortableInstrumentProfile,
 } from "../instruments/instrumentProfiles";
+import { noteName } from "../music/pitch";
 import { formatWrittenPitch } from "../score-editor/EditableArrangement";
 import { CANONICAL_PPQ, type EditableArrangement } from "../score-editor/editorTypes";
 
@@ -152,6 +154,8 @@ export function InfiniteCanvasBoard({
     },
   });
 
+  const webMidi = useWebMidi();
+
   // Keep artifact draft synchronized when not actively editing
   useEffect(() => {
     setArtifactDraft(collabDoc.toTaggedSource());
@@ -168,6 +172,7 @@ export function InfiniteCanvasBoard({
       pendingProposal,
       selectedEventIds,
       playheadBeat,
+      liveMidiNotes: webMidi.activeMidis,
       dark,
     });
   }, [
@@ -179,6 +184,7 @@ export function InfiniteCanvasBoard({
     pendingProposal,
     selectedEventIds,
     playheadBeat,
+    webMidi.activeMidis,
     dark,
   ]);
 
@@ -251,6 +257,27 @@ export function InfiniteCanvasBoard({
         <div className="hud-cluster">
           <button type="button" className="listen" onClick={onPlayAudition}>
             ▶ Audition
+          </button>
+          <button
+            type="button"
+            data-testid="canvas-webmidi-btn"
+            className={webMidi.status === "connected" ? "active" : ""}
+            disabled={webMidi.status === "unsupported" || webMidi.status === "connecting"}
+            onClick={() => {
+              if (webMidi.status === "connected") {
+                webMidi.disconnect();
+              } else {
+                void webMidi.connect();
+              }
+            }}
+          >
+            {webMidi.status === "connected"
+              ? webMidi.activeNotes.length > 0
+                ? `MIDI: ${webMidi.activeNotes.map((n) => noteName(n.midi)).join("+")}`
+                : `MIDI On (${webMidi.devices.length})`
+              : webMidi.status === "unsupported"
+                ? "MIDI N/A"
+                : "Connect MIDI"}
           </button>
           <button
             type="button"
@@ -402,6 +429,7 @@ interface PopulateToolkitBoardArgs {
   readonly pendingProposal: AgentArtifactProposalSummary | undefined;
   readonly selectedEventIds: string[];
   readonly playheadBeat: number | undefined;
+  readonly liveMidiNotes: readonly number[];
   readonly dark: boolean;
 }
 
@@ -414,6 +442,7 @@ function populateToolkitBoard(board: Board, args: PopulateToolkitBoardArgs): voi
     pendingProposal,
     selectedEventIds,
     playheadBeat,
+    liveMidiNotes,
     dark,
   } = args;
 
@@ -456,6 +485,7 @@ function populateToolkitBoard(board: Board, args: PopulateToolkitBoardArgs): voi
           selectedEventIds,
           selectedEvent,
           playheadBeat,
+          liveMidiNotes,
           dark,
           cardBg,
           headerBg,
@@ -533,6 +563,7 @@ interface DrawCardContext {
   readonly selectedEventIds: string[];
   readonly selectedEvent: EditableArrangement["events"][number] | undefined;
   readonly playheadBeat: number | undefined;
+  readonly liveMidiNotes: readonly number[];
   readonly dark: boolean;
   readonly cardBg: string;
   readonly headerBg: string;
@@ -552,6 +583,7 @@ function drawToolkitCard(rec: RecordingContext, card: BoardCardLayout, ctx: Draw
     selectedEventIds,
     selectedEvent,
     playheadBeat,
+    liveMidiNotes,
     dark,
     cardBg,
     headerBg,
@@ -670,6 +702,7 @@ function drawToolkitCard(rec: RecordingContext, card: BoardCardLayout, ctx: Draw
       width: card.w - 16,
       height: card.h - TITLE_BAR_H - 12,
       targetMidi: selectedEvent?.midi,
+      detectedMidis: [...liveMidiNotes],
       dark,
     });
   } else if (card.kind === "lyrics") {

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { RecordingContext, Renderer, Scene } from "../vendor/canvas-ir/index";
+import { useWebMidi } from "../audio/useWebMidi";
 import {
   getPortableInstrumentProfile,
   getPrimaryInstrumentPlacement,
@@ -128,6 +129,12 @@ export function ImprovisationWorkspace({
     playSynthTone(midi, 320);
   }
 
+  const webMidi = useWebMidi({
+    onNoteOn: (note) => {
+      triggerNote(note.midi);
+    },
+  });
+
   function playCallSequence() {
     callPromptMidis.forEach((midi, idx) => {
       window.setTimeout(() => {
@@ -149,6 +156,13 @@ export function ImprovisationWorkspace({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
+    const detectedMidis =
+      webMidi.activeMidis.length > 0
+        ? [...webMidi.activeMidis]
+        : activeMidi !== null
+          ? [activeMidi]
+          : [];
+
     const rc = new RecordingContext();
     drawPortableInstrumentToCanvasIr(rc, {
       profile: instrument,
@@ -157,7 +171,7 @@ export function ImprovisationWorkspace({
       width: width - 20,
       height: height - 16,
       targetMidi: activeMidi ?? undefined,
-      detectedMidis: activeMidi !== null ? [activeMidi] : [],
+      detectedMidis,
       scalePitchClasses,
       tonicPitchClass: rootSemitone,
       centsDeviation: continuousCentsOffset,
@@ -167,7 +181,14 @@ export function ImprovisationWorkspace({
     const renderer = new Renderer(scene, ctx);
     renderer.setView({ a: dpr, b: 0, c: 0, d: dpr, e: 0, f: 0 }, canvas.width, canvas.height);
     renderer.render();
-  }, [instrument, activeMidi, scalePitchClasses, rootSemitone, continuousCentsOffset]);
+  }, [
+    instrument,
+    activeMidi,
+    webMidi.activeMidis,
+    scalePitchClasses,
+    rootSemitone,
+    continuousCentsOffset,
+  ]);
 
   const activePlacement = useMemo(
     () => (activeMidi !== null ? getPrimaryInstrumentPlacement(instrument, activeMidi) : null),
@@ -249,6 +270,57 @@ export function ImprovisationWorkspace({
           >
             Recommended for {instrument.shortName}
           </button>
+
+          {webMidi.status !== "connected" ? (
+            <button
+              type="button"
+              className="secondary-btn"
+              data-testid="improv-connect-midi-btn"
+              disabled={webMidi.status === "unsupported" || webMidi.status === "connecting"}
+              onClick={() => void webMidi.connect()}
+            >
+              {webMidi.status === "connecting"
+                ? "Connecting MIDI…"
+                : webMidi.status === "unsupported"
+                  ? "WebMIDI unavailable"
+                  : "Connect WebMIDI"}
+            </button>
+          ) : (
+            <>
+              <label className="compact-field">
+                <span>MIDI Input</span>
+                <select
+                  data-testid="improv-midi-device-select"
+                  value={webMidi.selectedDeviceId}
+                  onChange={(e) => webMidi.selectDevice(e.target.value)}
+                >
+                  <option value="all">All ({webMidi.devices.length})</option>
+                  {webMidi.devices.map((dev) => (
+                    <option key={dev.id} value={dev.id}>
+                      {dev.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="secondary-btn"
+                data-testid="improv-disconnect-midi-btn"
+                onClick={() => webMidi.disconnect()}
+              >
+                Disconnect MIDI
+              </button>
+            </>
+          )}
+          <span className="improv-badge" data-testid="improv-midi-status">
+            {webMidi.errorMessage
+              ? `MIDI error: ${webMidi.errorMessage}`
+              : webMidi.status === "connected"
+                ? webMidi.activeNotes.length > 0
+                  ? `MIDI: ${webMidi.activeNotes.map((n) => `${midiToPitchName(n.midi)} (v${n.velocity})`).join(", ")}`
+                  : `MIDI live (${webMidi.devices.length})`
+                : "MIDI idle"}
+          </span>
         </div>
       </header>
 
