@@ -160,6 +160,59 @@ test("direct canvas note click selects note, vertical drag changes pitch, and mi
   });
 });
 
+test("palette drag adds notes to staff, dragging note off staff deletes it, and Piano Roll + Overlay modes work with live playback", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "desktop staff drag + piano roll E2E");
+  await page.goto("tools/score-import/");
+  await expect(page.getByTestId("canvas-ir-board")).toBeVisible();
+
+  const noteButtons = page.locator('[role="button"][aria-label^="Note "]');
+  await expect(noteButtons).toHaveCount(15);
+
+  const canvasBox = await page.getByTestId("canvas-ir-board").boundingBox();
+  expect(canvasBox).not.toBeNull();
+
+  // 1. Drag the "+ 1/4" palette chip (top-right of Score Card header) directly onto the staff
+  // Viewport (x=24, y=8, zoom=1); paletteRight = 60+920-12 = 968; 1/4 chip is 2nd of 4 (w=54, gap=6) -> centerX ~ 821, centerY ~ 36
+  const paletteQuarterX = canvasBox!.x + 24 + 821;
+  const paletteQuarterY = canvasBox!.y + 8 + 36;
+  const staffDropX = canvasBox!.x + 340;
+  const staffDropY = canvasBox!.y + 150;
+
+  await page.mouse.move(paletteQuarterX, paletteQuarterY);
+  await page.mouse.down();
+  await page.mouse.move(staffDropX, staffDropY, { steps: 10 });
+  await page.mouse.up();
+  await expect(noteButtons).toHaveCount(16);
+
+  // 2. Drag Note #3 (F4) OFF the staff (above the Score Card) to delete it
+  const note3X = canvasBox!.x + 257;
+  const note3Y = canvasBox!.y + 164;
+  await page.mouse.move(note3X, note3Y);
+  await page.mouse.down();
+  await page.mouse.move(note3X, canvasBox!.y + 6, { steps: 10 });
+  await page.mouse.up();
+  await expect(noteButtons).toHaveCount(15);
+
+  // 3. Switch to Piano Roll ("Roll") mode, verify MIDI bars + piano keys render, play, and capture screenshot
+  await page.getByTestId("view-mode-piano-roll").click();
+  const midiButtons = page.locator('[role="button"][aria-label^="MIDI Note "]');
+  await expect(midiButtons).toHaveCount(15);
+  await page.getByTestId("studio-play-btn").click();
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: "/tmp/canvas-studio-piano-roll.png" });
+  await page.getByTestId("studio-play-btn").click();
+
+  // 4. Switch to Overlay mode (Staff + MIDI ribbons overlaid), play, and capture screenshot
+  await page.getByTestId("view-mode-overlay").click();
+  await expect(noteButtons).toHaveCount(15);
+  await page.getByTestId("studio-play-btn").click();
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: "/tmp/canvas-studio-overlay.png" });
+  await page.getByTestId("studio-play-btn").click();
+});
+
 test("phone Canvas Studio keeps viewport overflow-free and floating edit pill usable", async ({
   page,
 }, testInfo) => {
