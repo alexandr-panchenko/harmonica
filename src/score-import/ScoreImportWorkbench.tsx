@@ -698,7 +698,15 @@ export function ScoreImportWorkbench() {
               });
             }}
             onPlayAudition={() => {
+              player.stopReferencePlayback();
               void player.playMelody(editableArrangementToMelody(editorProject.arrangement));
+            }}
+            onPlayProposalPreview={(previewArrangement) => {
+              player.stopReferencePlayback();
+              void player.playMelody(editableArrangementToMelody(previewArrangement));
+            }}
+            onStopAudition={() => {
+              player.stopReferencePlayback();
             }}
             onOpenInSongPractice={() => openInSongPractice(editedAbc)}
           />
