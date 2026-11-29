@@ -229,19 +229,6 @@ export function diagnoseArrangementAndTake(
   };
 }
 
-export function loadLastPracticeTake(): PracticeTakeRecord | null {
-  try {
-    if (typeof localStorage === "undefined") return null;
-    const raw = localStorage.getItem(LAST_PRACTICE_TAKE_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<PracticeTakeRecord>;
-    if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.measures)) return null;
-    return parsed as PracticeTakeRecord;
-  } catch {
-    return null;
-  }
-}
-
 export function saveLastPracticeTake(record: PracticeTakeRecord): void {
   try {
     if (typeof localStorage === "undefined") return;
