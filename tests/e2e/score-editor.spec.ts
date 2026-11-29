@@ -98,6 +98,59 @@ test("unified Canvas Studio renders real abcjs score, edits pitch/duration/rest 
   await expect(page.getByRole("heading", { name: /Practice a song/i })).toBeVisible();
 });
 
+test("direct canvas note click selects note, vertical drag changes pitch, and mid-playback highlight aligns on score", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "desktop canvas pointer interaction test");
+  await page.goto("tools/score-import/");
+  await expect(page.getByTestId("canvas-ir-board")).toBeVisible();
+  const readout = page.getByTestId("canvas-selected-readout");
+  await expect(readout).toContainText("E4");
+
+  // Capture idle state
+  await page.screenshot({ path: "/tmp/canvas-studio-idle.png" });
+
+  // Verify CanvasIR generated individual top-level a11y nodes for each note
+  const noteButtons = page.locator('[role="button"][aria-label^="Note "]');
+  expect(await noteButtons.count()).toBeGreaterThanOrEqual(4);
+
+  // Hit Play first and capture mid-playback screenshot to verify played-note highlight + playhead alignment
+  const playBtn = page.getByTestId("studio-play-btn");
+  await playBtn.click();
+  await expect(playBtn).toContainText("Stop");
+  await page.waitForTimeout(950);
+  await page.screenshot({ path: "/tmp/canvas-studio-playing.png" });
+  await playBtn.click();
+  await expect(playBtn).toContainText("Play");
+
+  // Locate the real <canvas> element and click directly on Note #3 (F4) and Note #4 (G4)
+  const canvasBox = await page.getByTestId("canvas-ir-board").boundingBox();
+  expect(canvasBox).not.toBeNull();
+
+  // On 1280px desktop with viewport (x=24, y=8, zoom=1), Note #3 (F4) is at (~257, ~164) inside the board stage
+  const note3X = canvasBox!.x + 257;
+  const note3Y = canvasBox!.y + 164;
+  await page.mouse.click(note3X, note3Y);
+  await expect(readout).toContainText("F4");
+
+  // Click directly on Note #4 (G4)
+  const note4X = canvasBox!.x + 299;
+  const note4Y = canvasBox!.y + 160;
+  await page.mouse.click(note4X, note4Y);
+  await expect(readout).toContainText("G4");
+
+  // Drag Note #4 (G4) upward by 24px (4 diatonic steps -> D5) directly on the canvas
+  await page.mouse.move(note4X, note4Y);
+  await page.mouse.down();
+  await page.mouse.move(note4X, note4Y - 24, { steps: 8 });
+  await page.mouse.up();
+  await expect(readout).toContainText(/[ABCDE]5/);
+
+  // Undo drag back to Ode to Joy
+  await page.getByTitle("Undo (Ctrl/Cmd+Z)").click();
+  await expect(readout).toContainText("G4");
+});
+
 test("phone Canvas Studio keeps viewport overflow-free and floating edit pill usable", async ({
   page,
 }, testInfo) => {

@@ -3488,13 +3488,13 @@ textarea {
 
 .canvas-studio-topbar {
   position: relative;
-  z-index: 20;
+  z-index: 40;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 8px 14px;
-  min-height: 52px;
+  gap: 8px;
+  padding: 6px 12px;
+  min-height: 48px;
   background: var(--surface-1);
   border-bottom: 1px solid var(--border-subtle);
   flex-wrap: wrap;
@@ -3503,14 +3503,14 @@ textarea {
 .studio-bar-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
 }
 
 .studio-link-btn {
   display: inline-flex;
   align-items: center;
-  padding: 6px 10px;
+  padding: 5px 9px;
   border-radius: 8px;
   border: 1px solid var(--border-subtle);
   background: var(--surface-2);
@@ -3527,7 +3527,7 @@ textarea {
 .canvas-studio-topbar button,
 .studio-select {
   height: 32px;
-  padding: 0 10px;
+  padding: 0 9px;
   border-radius: 8px;
   border: 1px solid var(--border-subtle);
   background: var(--surface-2);
@@ -3537,10 +3537,15 @@ textarea {
   cursor: pointer;
 }
 
+.studio-select {
+  max-width: 190px;
+}
+
 .canvas-studio-topbar button.primary {
   background: var(--mode-accent);
   border-color: var(--mode-accent);
   color: var(--surface-1);
+  min-width: 74px;
 }
 
 .canvas-studio-topbar button.active {
