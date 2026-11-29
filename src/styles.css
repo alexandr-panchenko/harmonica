@@ -3063,6 +3063,41 @@ textarea {
   gap: 6px;
 }
 
+.agent-dock-mode-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.agent-dock-mode-switcher button {
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+
+.agent-diagnostic-panel {
+  display: grid;
+  gap: 6px;
+  padding: 9px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-size: 12px;
+}
+
+.agent-hotspot-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 3px;
+}
+
+.proposal-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .agent-proposal-banner {
   display: flex;
   align-items: center;

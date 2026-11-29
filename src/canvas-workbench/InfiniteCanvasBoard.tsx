@@ -26,6 +26,11 @@ import {
   PORTABLE_INSTRUMENTS,
   getPortableInstrumentProfile,
 } from "../instruments/instrumentProfiles";
+import {
+  diagnoseArrangementAndTake,
+  loadLastPracticeTake,
+  type PracticeDiagnosticReport,
+} from "../collab/practiceDiagnostics";
 import { noteName } from "../music/pitch";
 import { formatWrittenPitch } from "../score-editor/EditableArrangement";
 import { CANONICAL_PPQ, type EditableArrangement } from "../score-editor/editorTypes";
@@ -40,6 +45,8 @@ export interface InfiniteCanvasBoardProps {
   onDragPitchDiatonically: (eventId: string, deltaSteps: number) => void;
   onSyncFromCollab: () => void;
   onPlayAudition: () => void;
+  onPlayProposalPreview?: (previewArrangement: EditableArrangement) => void;
+  onStopAudition?: () => void;
   onOpenInSongPractice: () => void;
 }
 
@@ -56,11 +63,16 @@ export function InfiniteCanvasBoard({
   onDragPitchDiatonically,
   onSyncFromCollab,
   onPlayAudition,
+  onPlayProposalPreview,
+  onStopAudition,
   onOpenInSongPractice,
 }: InfiniteCanvasBoardProps) {
   const [showArtifactInspector, setShowArtifactInspector] = useState(false);
   const [artifactDraft, setArtifactDraft] = useState(() => collabDoc.toTaggedSource());
   const [artifactError, setArtifactError] = useState("");
+  const [dockMode, setDockMode] = useState<"collapsed" | "compact" | "expanded">("compact");
+  const [isPreviewingProposal, setIsPreviewingProposal] = useState(false);
+  const [diagnosticReport, setDiagnosticReport] = useState<PracticeDiagnosticReport | null>(null);
   const [, setTick] = useState(0);
 
   const decoded = collabDoc.getDecodedState();
@@ -190,10 +202,21 @@ export function InfiniteCanvasBoard({
 
   const triggerAgentSkill = (skill: BuiltInAgentSkill) => {
     setArtifactError("");
-    collabDoc.proposeAgentSkill(skill, selectedEventIds, {
+    if (isPreviewingProposal) {
+      onStopAudition?.();
+      setIsPreviewingProposal(false);
+    }
+    const range = {
       minMidi: activeInstrument.minMidi,
       maxMidi: activeInstrument.maxMidi,
-    });
+    };
+    const lastTake = skill === "practice-drill-tempo" ? loadLastPracticeTake() : null;
+    if (skill === "practice-drill-tempo") {
+      const report = diagnoseArrangementAndTake(arrangement, range, lastTake);
+      setDiagnosticReport(report);
+      setDockMode("expanded");
+    }
+    collabDoc.proposeAgentSkill(skill, selectedEventIds, range, lastTake);
     setTick((t) => t + 1);
   };
 
@@ -354,7 +377,11 @@ export function InfiniteCanvasBoard({
       </div>
 
       {/* Persistent Contextual Agent Dock at bottom of workspace */}
-      <section className="canvas-agent-dock" aria-label="Contextual agent dock">
+      <section
+        className={`canvas-agent-dock dock-${dockMode}`}
+        data-dock-mode={dockMode}
+        aria-label="Contextual agent dock"
+      >
         <div className="agent-dock-prompt-row">
           <span className="agent-status-dot" />
           <b>Agent (ml-collab-codec artifact mode):</b>
@@ -365,7 +392,40 @@ export function InfiniteCanvasBoard({
                 ? `${selectedEvent.kind === "note" ? formatWrittenPitch(selectedEvent.writtenPitch, selectedEvent.midi) : "Rest"}`
                 : "Full arrangement"}
             </b>
+            {pendingProposal && dockMode === "collapsed" ? " · 1 pending proposal" : ""}
           </span>
+          <div className="agent-dock-mode-switcher" role="group" aria-label="Agent dock layout">
+            <button
+              type="button"
+              data-testid="agent-dock-mode-collapsed"
+              aria-pressed={dockMode === "collapsed"}
+              className={dockMode === "collapsed" ? "active" : ""}
+              onClick={() => setDockMode("collapsed")}
+            >
+              Collapsed
+            </button>
+            <button
+              type="button"
+              data-testid="agent-dock-mode-compact"
+              aria-pressed={dockMode === "compact"}
+              className={dockMode === "compact" ? "active" : ""}
+              onClick={() => setDockMode("compact")}
+            >
+              Compact
+            </button>
+            <button
+              type="button"
+              data-testid="agent-dock-mode-expanded"
+              aria-pressed={dockMode === "expanded"}
+              className={dockMode === "expanded" ? "active" : ""}
+              onClick={() => setDockMode("expanded")}
+            >
+              Expanded
+            </button>
+          </div>
+        </div>
+
+        {dockMode !== "collapsed" && (
           <div className="agent-skill-buttons" role="group" aria-label="Agent artifact actions">
             <button type="button" onClick={() => triggerAgentSkill("fit-instrument-range")}>
               ★ Fit to {activeInstrument.shortName} range
@@ -376,13 +436,52 @@ export function InfiniteCanvasBoard({
             <button type="button" onClick={() => triggerAgentSkill("transpose-up-2")}>
               ★ Transpose +2 semitones
             </button>
+            <button
+              type="button"
+              data-testid="agent-diagnose-take-btn"
+              onClick={() => triggerAgentSkill("practice-drill-tempo")}
+            >
+              ★ Diagnose &amp; Practice Drill
+            </button>
             <button type="button" onClick={() => triggerAgentSkill("humanize-lyrics")}>
               ★ Refine B1 lyrics
             </button>
           </div>
-        </div>
+        )}
 
-        {pendingProposal && (
+        {dockMode === "expanded" && (
+          <div className="agent-diagnostic-panel" data-testid="agent-diagnostic-panel">
+            {diagnosticReport ? (
+              <>
+                <strong>
+                  Diagnostic (
+                  {diagnosticReport.source === "practice-take"
+                    ? "Recorded Practice Take"
+                    : "Score Playability Analysis"}
+                  ):
+                </strong>{" "}
+                <span>{diagnosticReport.summary}</span>
+                {diagnosticReport.hotspots.length > 0 && (
+                  <ul className="agent-hotspot-list">
+                    {diagnosticReport.hotspots.slice(0, 3).map((spot) => (
+                      <li key={spot.measureNumber}>
+                        <b>Measure {spot.measureNumber}</b> ({spot.severity}):{" "}
+                        {spot.reasons.join(" · ")}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </>
+            ) : (
+              <span>
+                Click <b>★ Diagnose &amp; Practice Drill</b> to analyze your latest Practice Take
+                and score playability hotspots.
+              </span>
+            )}
+          </div>
+        )}
+
+        {pendingProposal && dockMode !== "collapsed" && (
           <div className="agent-proposal-banner" data-testid="agent-proposal-banner">
             <div className="proposal-copy">
               <b>Pending Proposal: {pendingProposal.title}</b>
@@ -395,8 +494,31 @@ export function InfiniteCanvasBoard({
             <div className="proposal-actions">
               <button
                 type="button"
+                className="listen"
+                data-testid="proposal-listen-preview-btn"
+                onClick={() => {
+                  if (isPreviewingProposal) {
+                    onStopAudition?.();
+                    setIsPreviewingProposal(false);
+                  } else if (onPlayProposalPreview) {
+                    onPlayProposalPreview(pendingProposal.previewArrangement);
+                    setIsPreviewingProposal(true);
+                  } else {
+                    onPlayAudition();
+                    setIsPreviewingProposal(true);
+                  }
+                }}
+              >
+                {isPreviewingProposal ? "■ Stop Preview" : "▶ Listen Preview"}
+              </button>
+              <button
+                type="button"
                 className="primary"
                 onClick={() => {
+                  if (isPreviewingProposal) {
+                    onStopAudition?.();
+                    setIsPreviewingProposal(false);
+                  }
                   collabDoc.applyPendingProposal();
                   onSyncFromCollab();
                   setTick((t) => t + 1);
@@ -407,6 +529,10 @@ export function InfiniteCanvasBoard({
               <button
                 type="button"
                 onClick={() => {
+                  if (isPreviewingProposal) {
+                    onStopAudition?.();
+                    setIsPreviewingProposal(false);
+                  }
                   collabDoc.rejectPendingProposal();
                   setTick((t) => t + 1);
                 }}

@@ -293,9 +293,30 @@ test("CanvasIR 2D Workspace, ml-collab-codec <project> artifact diff, Multi-Inst
   expect(sourceText).toContain("<board ");
   await page.getByRole("button", { name: "Close" }).click();
 
-  // 4. Propose an Agent skill edit via ml-collab-codec proposeEdit() and apply via rebaseProposal()
-  await page.getByRole("button", { name: /Transpose \+2 semitones/ }).click();
+  // 4. Verify AgentDock Collapsed / Compact / Expanded modes, Listen Preview, and Diagnose & Practice Drill
+  await page.getByTestId("agent-dock-mode-collapsed").click();
+  await expect(page.getByTestId("agent-diagnose-take-btn")).toBeHidden();
+  await page.getByTestId("agent-dock-mode-compact").click();
+  await expect(page.getByTestId("agent-diagnose-take-btn")).toBeVisible();
+
+  await page.getByTestId("agent-diagnose-take-btn").click();
+  await expect(page.getByTestId("agent-diagnostic-panel")).toBeVisible();
   const proposalBanner = page.getByTestId("agent-proposal-banner");
+  await expect(proposalBanner).toBeVisible();
+  await expect(proposalBanner).toContainText("BPM");
+
+  const previewBtn = page.getByTestId("proposal-listen-preview-btn");
+  await expect(previewBtn).toContainText("Listen Preview");
+  await previewBtn.click();
+  await expect(previewBtn).toContainText("Stop Preview");
+  await previewBtn.click();
+  await expect(previewBtn).toContainText("Listen Preview");
+
+  await page.getByRole("button", { name: /Apply Proposal \(rebaseProposal\)/ }).click();
+  await expect(proposalBanner).toBeHidden();
+
+  // Also verify Transpose +2 semitones proposal & apply
+  await page.getByRole("button", { name: /Transpose \+2 semitones/ }).click();
   await expect(proposalBanner).toBeVisible();
   await expect(proposalBanner).toContainText("Transpose +2 semitones");
   await page.getByRole("button", { name: /Apply Proposal \(rebaseProposal\)/ }).click();

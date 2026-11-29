@@ -29,6 +29,7 @@ import {
   formatWrittenPitch,
   writtenPitchFromMidiAndPolicy,
 } from "../score-editor/EditableArrangement";
+import { diagnoseArrangementAndTake, type PracticeTakeRecord } from "./practiceDiagnostics";
 import {
   CANONICAL_PPQ,
   type EditableArrangement,
@@ -685,7 +686,8 @@ export type BuiltInAgentSkill =
   | "shift-octave-up"
   | "shift-octave-down"
   | "transpose-up-2"
-  | "humanize-lyrics";
+  | "humanize-lyrics"
+  | "practice-drill-tempo";
 
 /**
  * Runtime authority & client powered by ml-collab-codec (`Authority`, `Client`, `DerivedGraph`, `proposeEdit`, `rebaseProposal`).
@@ -982,6 +984,7 @@ export class CollabProjectDocument {
     skill: BuiltInAgentSkill,
     selectedEventIds: string[] = [],
     targetRange: { minMidi: number; maxMidi: number } = { minMidi: 60, maxMidi: 92 },
+    practiceTake?: PracticeTakeRecord | null,
   ): AgentArtifactProposalSummary {
     const read = {
       table: this.authority.getTable(),
@@ -1103,6 +1106,50 @@ export class CollabProjectDocument {
       title = "Refine B1-level singable verse lyrics";
       rationale =
         "Updated <lyrics><stanza> lines with rhythmic B1-level phrasing aligned to measures 1–4.";
+    } else if (skill === "practice-drill-tempo") {
+      const currentArr = this.getDecodedState().arrangement;
+      const report = diagnoseArrangementAndTake(currentArr, targetRange, practiceTake);
+      copy.root.props["tempo"] = report.recommendedTempoQpm;
+
+      // Also fold any out-of-range notes or wide leaps in the primary hotspot measure
+      const hotspotEventIds = new Set(report.hotspots[0]?.eventIds ?? []);
+      let smoothed = 0;
+      let prevMidi: number | undefined;
+      for (const child of copy.root.content ?? []) {
+        if (typeof child === "string" || child.tag !== "arrangement") continue;
+        for (const mNode of child.content ?? []) {
+          if (typeof mNode === "string" || mNode.tag !== "measure") continue;
+          for (const evNode of mNode.content ?? []) {
+            if (typeof evNode === "string" || evNode.tag !== "note") continue;
+            let midi = Number(evNode.props["midi"] ?? 60);
+            const orig = midi;
+            if (hotspotEventIds.size === 0 || (evNode.id && hotspotEventIds.has(evNode.id))) {
+              while (midi < targetRange.minMidi) midi += 12;
+              while (midi > targetRange.maxMidi) midi -= 12;
+              if (prevMidi !== undefined && Math.abs(midi - prevMidi) > 9) {
+                midi += midi > prevMidi ? -12 : 12;
+                midi = Math.max(targetRange.minMidi, Math.min(targetRange.maxMidi, midi));
+              }
+            }
+            if (midi !== orig) {
+              evNode.props["midi"] = midi;
+              evNode.props["pitch"] = formatAsciiPitch(
+                writtenPitchFromMidiAndPolicy(midi, prefer),
+                midi,
+              );
+              smoothed++;
+            }
+            prevMidi = midi;
+          }
+        }
+      }
+      title = report.primaryMeasureNumber
+        ? `Practice Drill: Measure ${report.primaryMeasureNumber} at ${report.recommendedTempoQpm} BPM`
+        : `Focused Tempo Drill at ${report.recommendedTempoQpm} BPM`;
+      rationale =
+        smoothed > 0
+          ? `${report.summary} Adjusted ${smoothed} tricky note(s) for smoother execution.`
+          : report.summary;
     }
 
     const updatedSerialized = serializeDocument(

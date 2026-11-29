@@ -69,6 +69,7 @@ import { MusicTransportControls } from "../practice-ui/MusicTransportControls";
 import type { PracticeEventVisuals } from "../notation/abc/practiceEventState";
 import { referencePreview } from "../practice/referencePreview";
 import { useWebMidi } from "../audio/useWebMidi";
+import { saveLastPracticeTake, summarizePracticeTake } from "../collab/practiceDiagnostics";
 import { workbenchUrl } from "./url";
 
 type Mode = "find" | "song" | "ear" | "rhythm";
@@ -756,7 +757,15 @@ export function App() {
         setStepEventIndex(eventIndex);
         if (state.status === "complete" && !reviewed) {
           reviewed = true;
-          setFlowResults(realtimeEngine.current.review());
+          const rows = realtimeEngine.current.review();
+          setFlowResults(rows);
+          saveLastPracticeTake(
+            summarizePracticeTake(rows, {
+              songTitle: exerciseMelody.title,
+              tempoQpm: exerciseMelody.tempoQpm,
+              meter: exerciseMelody.meter,
+            }),
+          );
           setMessage(
             mode === "rhythm"
               ? "Rhythm run complete · timing continued through every mistake"
