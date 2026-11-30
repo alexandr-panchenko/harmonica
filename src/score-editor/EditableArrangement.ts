@@ -509,6 +509,44 @@ export function applyEditCommand(
       break;
     }
 
+    case "reorder-event": {
+      const fromIdx = events.findIndex((e) => e.id === command.eventId);
+      if (fromIdx < 0) {
+        throw new Error(`Event ${command.eventId} not found.`);
+      }
+      const clampedTarget = Math.max(
+        0,
+        Math.min(events.length - 1, Math.round(command.targetIndex)),
+      );
+      const [movedEvent] = events.splice(fromIdx, 1);
+      if (!movedEvent) {
+        throw new Error(`Event ${command.eventId} not found.`);
+      }
+      // Clear ties across reordered boundaries so no dangling tie remains
+      delete movedEvent.tieIn;
+      delete movedEvent.tieOut;
+
+      if (movedEvent.kind === "note") {
+        if (typeof command.midi === "number") {
+          const nextMidi = Math.max(24, Math.min(108, Math.round(command.midi)));
+          movedEvent.midi = nextMidi;
+          movedEvent.writtenPitch = writtenPitchFromMidiAndPolicy(nextMidi, arrangement.key.prefer);
+        } else if (typeof command.deltaSteps === "number" && command.deltaSteps !== 0) {
+          const currentPitch =
+            movedEvent.writtenPitch ??
+            writtenPitchFromMidiAndPolicy(movedEvent.midi ?? 60, arrangement.key.prefer);
+          const shifted = moveWrittenPitchDiatonically(currentPitch, command.deltaSteps);
+          movedEvent.writtenPitch = shifted.writtenPitch;
+          movedEvent.midi = shifted.midi;
+        }
+      }
+
+      events.splice(clampedTarget, 0, movedEvent);
+      selectedEventIds = [movedEvent.id];
+      description = `Moved event from position ${fromIdx + 1} to ${clampedTarget + 1}`;
+      break;
+    }
+
     case "split-event": {
       const idx = events.findIndex((e) => e.id === command.eventId);
       if (idx < 0) {

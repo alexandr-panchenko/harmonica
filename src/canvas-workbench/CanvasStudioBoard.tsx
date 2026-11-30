@@ -28,6 +28,7 @@ import {
 } from "./abcCanvasEngraver";
 import {
   computePianoRollLayout,
+  drawDraggableNoteTokenToCanvasIr,
   drawPianoRollBarToCanvasIr,
   drawPianoRollGridToCanvasIr,
   drawPianoRollKeyToCanvasIr,
@@ -35,9 +36,12 @@ import {
   drawPianoRollResizeHandleToCanvasIr,
   drawStaffMidiOverlayToCanvasIr,
   pianoRollPointToMidiAndTick,
+  resolvePianoRollReorderTarget,
+  resolveStaffReorderTarget,
   snapDurationTick,
   staffPointToMidiAndSlot,
   type PianoRollLayout,
+  type ReorderTarget,
   type ScoreViewMode,
   type StaffInsertSlot,
 } from "./pianoRollCanvas";
@@ -64,17 +68,27 @@ export interface CanvasStudioBoardProps {
 const FONT = "Inter, ui-sans-serif, system-ui, -apple-system, sans-serif";
 const CARD_WIDTH = 920;
 const CARD_X = 60;
-const SCORE_CARD_Y = 18;
-const TITLE_BAR_H = 36;
-const PIANO_ROLL_CONTENT_H = 264;
-const INST_CARD_H = 212;
-const CARD_GAP = 16;
+const NOTE_TRAY_Y = 12;
+const NOTE_TRAY_H = 56;
+const SCORE_CARD_Y = NOTE_TRAY_Y + NOTE_TRAY_H + 10;
+const TITLE_BAR_H = 34;
+const PIANO_ROLL_CONTENT_H = 250;
+const INST_CARD_H = 204;
+const CARD_GAP = 14;
 
-const PALETTE_NOTES = [
-  { ticks: 1920, label: "1/2", glyph: "𝅗𝅥" },
-  { ticks: 960, label: "1/4", glyph: "♩" },
-  { ticks: 480, label: "1/8", glyph: "♪" },
-  { ticks: 240, label: "1/16", glyph: "♬" },
+const TRAY_NOTES = [
+  { id: "palette-note:3840", ticks: 3840, kind: "note" as const, label: "1/1", name: "Whole note" },
+  { id: "palette-note:1920", ticks: 1920, kind: "note" as const, label: "1/2", name: "Half note" },
+  { id: "palette-note:960", ticks: 960, kind: "note" as const, label: "1/4", name: "Quarter note" },
+  { id: "palette-note:480", ticks: 480, kind: "note" as const, label: "1/8", name: "Eighth note" },
+  { id: "palette-note:240", ticks: 240, kind: "note" as const, label: "1/16", name: "16th note" },
+  {
+    id: "palette-rest:960",
+    ticks: 960,
+    kind: "rest" as const,
+    label: "Rest",
+    name: "Quarter rest",
+  },
 ] as const;
 
 export function CanvasStudioBoard({
@@ -93,19 +107,25 @@ export function CanvasStudioBoard({
   const [dragPreview, setDragPreview] = useState<{
     eventId: string;
     deltaSteps: number;
+    deltaX?: number;
     deleteIntent?: boolean;
     previewLabel?: string;
+    reorderTarget?: ReorderTarget | null;
   } | null>(null);
   const [pianoRollDrag, setPianoRollDrag] = useState<{
     eventId: string;
     deltaSemitones: number;
+    deltaX?: number;
     deleteIntent?: boolean;
+    reorderTarget?: ReorderTarget | null;
   } | null>(null);
   const [pianoRollResize, setPianoRollResize] = useState<{
     eventId: string;
     durationTick: number;
   } | null>(null);
   const [paletteGhost, setPaletteGhost] = useState<{
+    tokenId: string;
+    kind: "note" | "rest";
     durationTick: number;
     worldX: number;
     worldY: number;
@@ -260,23 +280,18 @@ export function CanvasStudioBoard({
             return;
           }
 
-          // Click on a palette note chip (without dragging) appends that note after the selected note
+          // Clicking a Note Tray token without dragging auditions a subtle preview pitch (drag onto score to add)
           const paletteId = reversed.find(
-            (id) => id.startsWith("palette-note:") && !id.includes("/"),
+            (id) =>
+              (id.startsWith("palette-note:") || id.startsWith("palette-rest:")) &&
+              !id.includes("/"),
           );
           if (paletteId) {
-            const ticks = Number(paletteId.slice("palette-note:".length)) || 960;
-            const refEv = callbacksRef.current.selectedEvent;
-            const midi = refEv?.kind === "note" && refEv.midi !== undefined ? refEv.midi : 64;
-            callbacksRef.current.onExecuteCommand({
-              type: "insert-event",
-              targetEventId: refEv?.id,
-              placement: "after",
-              kind: "note",
-              durationTick: ticks,
-              midi,
-            });
-            callbacksRef.current.onAuditionNote(midi);
+            if (paletteId.startsWith("palette-note:")) {
+              const refEv = callbacksRef.current.selectedEvent;
+              const midi = refEv?.kind === "note" && refEv.midi !== undefined ? refEv.midi : 64;
+              callbacksRef.current.onAuditionNote(midi);
+            }
             return;
           }
 
@@ -311,12 +326,18 @@ export function CanvasStudioBoard({
           // NOTE: e.target is a child op ID (e.g. "canvas-note:ev_3/0"); the outermost group is at the end of e.path
           const reversedPath = [...e.path].reverse();
 
-          // 1. Drag a Note Palette chip onto the Staff or Piano Roll to add a note at that exact pitch & position
+          // 1. Drag a Note/Rest token from the visual Note Tray above the score directly onto the Staff or Piano Roll
           const paletteId = reversedPath.find(
-            (id) => id.startsWith("palette-note:") && !id.includes("/"),
+            (id) =>
+              (id.startsWith("palette-note:") || id.startsWith("palette-rest:")) &&
+              !id.includes("/"),
           );
           if (paletteId) {
-            const durationTick = Number(paletteId.slice("palette-note:".length)) || 960;
+            const isRest = paletteId.startsWith("palette-rest:");
+            const durationTick =
+              Number(paletteId.slice(isRest ? "palette-rest:".length : "palette-note:".length)) ||
+              960;
+            const kind: "note" | "rest" = isRest ? "rest" : "note";
             let lastStaffSlot: StaffInsertSlot | null = null;
             let lastPrTarget: { readonly midi: number; readonly tick: number } | null = null;
             let lastAuditionedMidi: number | null = null;
@@ -326,7 +347,7 @@ export function CanvasStudioBoard({
               if (vm === "piano-roll") {
                 lastStaffSlot = null;
                 lastPrTarget = pianoRollPointToMidiAndTick(pr, world.x, world.y);
-                if (lastPrTarget && lastPrTarget.midi !== lastAuditionedMidi) {
+                if (!isRest && lastPrTarget && lastPrTarget.midi !== lastAuditionedMidi) {
                   lastAuditionedMidi = lastPrTarget.midi;
                   callbacksRef.current.onAuditionNote(lastPrTarget.midi);
                 }
@@ -335,12 +356,14 @@ export function CanvasStudioBoard({
                 lastStaffSlot = eng
                   ? staffPointToMidiAndSlot(eng, scoreX, scoreY, world.x, world.y)
                   : null;
-                if (lastStaffSlot && lastStaffSlot.midi !== lastAuditionedMidi) {
+                if (!isRest && lastStaffSlot && lastStaffSlot.midi !== lastAuditionedMidi) {
                   lastAuditionedMidi = lastStaffSlot.midi;
                   callbacksRef.current.onAuditionNote(lastStaffSlot.midi);
                 }
               }
               setPaletteGhost({
+                tokenId: paletteId,
+                kind,
                 durationTick,
                 worldX: world.x,
                 worldY: world.y,
@@ -359,25 +382,25 @@ export function CanvasStudioBoard({
                     type: "insert-event",
                     placement: "at-tick",
                     atTick: lastPrTarget.tick,
-                    kind: "note",
+                    kind,
                     durationTick,
-                    midi: lastPrTarget.midi,
+                    midi: isRest ? undefined : lastPrTarget.midi,
                   });
                 } else if (lastStaffSlot) {
                   callbacksRef.current.onExecuteCommand({
                     type: "insert-event",
                     targetEventId: lastStaffSlot.targetEventId,
                     placement: lastStaffSlot.placement,
-                    kind: "note",
+                    kind,
                     durationTick,
-                    midi: lastStaffSlot.midi,
+                    midi: isRest ? undefined : lastStaffSlot.midi,
                   });
                 }
               },
             };
           }
 
-          // 2. Drag an engraved Staff note vertically (change pitch) OR off the staff (delete!)
+          // 2. Drag an engraved Staff note vertically (pitch), horizontally (swap/reorder), or OFF the staff (delete!)
           const noteGroup = reversedPath.find(
             (id) => id.startsWith("canvas-note:") && !id.includes("/"),
           );
@@ -389,13 +412,13 @@ export function CanvasStudioBoard({
             if (ev.kind === "note" && ev.midi !== undefined) {
               callbacksRef.current.onAuditionNote(ev.midi);
             }
-            if (ev.kind !== "note") {
-              return { drag: () => {}, end: () => {} };
-            }
 
+            const startX = e.point.x;
             const startY = e.point.y;
             let lastSteps = 0;
+            let lastDx = 0;
             let deleteIntent = false;
+            let lastReorder: ReorderTarget | null = null;
             return {
               drag: (world) => {
                 const cardBottom = SCORE_CARD_Y + callbacksRef.current.scoreCardH;
@@ -404,22 +427,54 @@ export function CanvasStudioBoard({
                   world.y > cardBottom + 8 ||
                   world.x < CARD_X - 18 ||
                   world.x > CARD_X + CARD_WIDTH + 18;
-                const steps = Math.round((startY - world.y) / 6);
-                if (steps !== lastSteps || offStaff !== deleteIntent) {
-                  lastSteps = steps;
-                  deleteIntent = offStaff;
-                  if (!offStaff && ev.midi !== undefined) {
+                const dx = world.x - startX;
+                const steps = ev.kind === "note" ? Math.round((startY - world.y) / 6) : 0;
+                const eng = callbacksRef.current.engraved;
+                const reorder =
+                  !offStaff && eng && Math.abs(dx) > 14
+                    ? resolveStaffReorderTarget(
+                        eng,
+                        callbacksRef.current.arrangement.events,
+                        evId,
+                        scoreX,
+                        scoreY,
+                        world.x,
+                        world.y,
+                      )
+                    : null;
+
+                if (
+                  steps !== lastSteps ||
+                  Math.abs(dx - lastDx) >= 2 ||
+                  offStaff !== deleteIntent ||
+                  reorder?.targetIndex !== lastReorder?.targetIndex
+                ) {
+                  if (
+                    steps !== lastSteps &&
+                    !offStaff &&
+                    ev.kind === "note" &&
+                    ev.midi !== undefined
+                  ) {
                     const approxMidi = Math.max(
                       24,
                       Math.min(108, ev.midi + Math.round(steps * 1.7)),
                     );
                     callbacksRef.current.onAuditionNote(approxMidi);
                   }
+                  lastSteps = steps;
+                  lastDx = dx;
+                  deleteIntent = offStaff;
+                  lastReorder = reorder;
+                  const label = reorder
+                    ? `Swap → #${reorder.targetIndex + 1}`
+                    : `${steps > 0 ? "+" : ""}${steps} step`;
                   setDragPreview({
                     eventId: evId,
                     deltaSteps: steps,
+                    deltaX: Math.abs(dx) > 10 ? dx : 0,
                     deleteIntent: offStaff,
-                    previewLabel: `${steps > 0 ? "+" : ""}${steps} step`,
+                    previewLabel: label,
+                    reorderTarget: reorder,
                   });
                 }
               },
@@ -431,7 +486,14 @@ export function CanvasStudioBoard({
                     eventId: evId,
                     policy: "close-gap",
                   });
-                } else if (lastSteps !== 0) {
+                } else if (lastReorder) {
+                  callbacksRef.current.onExecuteCommand({
+                    type: "reorder-event",
+                    eventId: evId,
+                    targetIndex: lastReorder.targetIndex,
+                    deltaSteps: ev.kind === "note" && lastSteps !== 0 ? lastSteps : undefined,
+                  });
+                } else if (ev.kind === "note" && lastSteps !== 0) {
                   callbacksRef.current.onExecuteCommand({
                     type: "move-pitch-diatonically",
                     eventId: evId,
@@ -474,7 +536,7 @@ export function CanvasStudioBoard({
             };
           }
 
-          // 4. Piano Roll: drag MIDI note bar vertically for exact chromatic pitch, or OFF the roll to delete
+          // 4. Piano Roll: drag MIDI note bar vertically (chromatic pitch), horizontally (swap/reorder), or OFF roll (delete)
           const prNoteId = reversedPath.find(
             (id) => id.startsWith("pr-note:") && !id.includes("/"),
           );
@@ -485,9 +547,12 @@ export function CanvasStudioBoard({
             callbacksRef.current.onSelectEvent(evId, shiftKeyHeldRef.current);
             callbacksRef.current.onAuditionNote(ev.midi);
 
+            const startX = e.point.x;
             const startY = e.point.y;
             let lastSemitones = 0;
+            let lastDx = 0;
             let deleteIntent = false;
+            let lastReorder: ReorderTarget | null = null;
             return {
               drag: (world) => {
                 const pr = callbacksRef.current.pianoRollLayout;
@@ -496,18 +561,38 @@ export function CanvasStudioBoard({
                   world.y > pr.y + pr.height + 16 ||
                   world.x < pr.x - 18 ||
                   world.x > pr.x + pr.width + 18;
+                const dx = world.x - startX;
                 const semitones = Math.round((startY - world.y) / pr.rowHeight);
-                if (semitones !== lastSemitones || offRoll !== deleteIntent) {
-                  lastSemitones = semitones;
-                  deleteIntent = offRoll;
-                  if (!offRoll) {
+                const reorder =
+                  !offRoll && Math.abs(dx) > 14
+                    ? resolvePianoRollReorderTarget(
+                        pr,
+                        callbacksRef.current.arrangement.events,
+                        evId,
+                        world.x,
+                      )
+                    : null;
+
+                if (
+                  semitones !== lastSemitones ||
+                  Math.abs(dx - lastDx) >= 2 ||
+                  offRoll !== deleteIntent ||
+                  reorder?.targetIndex !== lastReorder?.targetIndex
+                ) {
+                  if (semitones !== lastSemitones && !offRoll) {
                     const nextMidi = Math.max(24, Math.min(108, ev.midi! + semitones));
                     callbacksRef.current.onAuditionNote(nextMidi);
                   }
+                  lastSemitones = semitones;
+                  lastDx = dx;
+                  deleteIntent = offRoll;
+                  lastReorder = reorder;
                   setPianoRollDrag({
                     eventId: evId,
                     deltaSemitones: semitones,
+                    deltaX: Math.abs(dx) > 10 ? dx : 0,
                     deleteIntent: offRoll,
+                    reorderTarget: reorder,
                   });
                 }
               },
@@ -518,6 +603,17 @@ export function CanvasStudioBoard({
                     type: "delete-event",
                     eventId: evId,
                     policy: "close-gap",
+                  });
+                } else if (lastReorder) {
+                  const nextMidi =
+                    lastSemitones !== 0
+                      ? Math.max(24, Math.min(108, ev.midi! + lastSemitones))
+                      : undefined;
+                  callbacksRef.current.onExecuteCommand({
+                    type: "reorder-event",
+                    eventId: evId,
+                    targetIndex: lastReorder.targetIndex,
+                    midi: nextMidi,
                   });
                 } else if (lastSemitones !== 0) {
                   const nextMidi = Math.max(24, Math.min(108, ev.midi! + lastSemitones));
@@ -643,12 +739,38 @@ export function CanvasStudioBoard({
 
     const modeHint =
       viewMode === "piano-roll"
-        ? "Click grid to add · Drag pitch/edge · Drag off delete"
+        ? "Drag notes up/down (MIDI), left/right (swap), edge (resize), or off roll (delete)"
         : viewMode === "overlay"
-          ? "Staff + MIDI overlay · Drag notes on/off · Palette to add"
-          : "Drag notes on/off staff · Drag palette chips to add";
+          ? "Staff + MIDI overlay · Drag notes up/down (pitch), left/right (swap), or off staff (delete)"
+          : "Drag notes up/down (pitch), left/right (swap), or off staff (delete)";
 
-    // 2. Score Card Chrome (non-hitting background + staves OR piano roll grid)
+    // 2. Visual Note Tray directly above the score (see real drawn notes and drag them onto the score!)
+    board.drawGroup(
+      "note-tray-chrome",
+      (rec) => {
+        rec.beginPath();
+        rec.roundRect(CARD_X, NOTE_TRAY_Y, CARD_WIDTH, NOTE_TRAY_H, 12);
+        rec.fillStyle = headerBg;
+        rec.fill();
+        rec.strokeStyle = borderCol;
+        rec.lineWidth = 1.1;
+        rec.stroke();
+
+        rec.font = `700 12px ${FONT}`;
+        rec.fillStyle = textCol;
+        rec.fillText("Drag onto score", CARD_X + 16, NOTE_TRAY_Y + 24);
+        rec.font = `500 11px ${FONT}`;
+        rec.fillStyle = mutedCol;
+        rec.fillText(
+          "Grab any note or rest and drop it onto the staff or piano roll",
+          CARD_X + 16,
+          NOTE_TRAY_Y + 41,
+        );
+      },
+      { hit: false, snap: false, role: "presentation", label: "Visual Note Tray" },
+    );
+
+    // 3. Score Card Chrome (non-hitting background + staves OR piano roll grid)
     board.drawGroup(
       "card-score-chrome",
       (rec) => {
@@ -664,7 +786,6 @@ export function CanvasStudioBoard({
           borderCol,
           textCol,
           mutedCol,
-          rightInset: 256,
         });
 
         if (viewMode === "piano-roll") {
@@ -693,40 +814,42 @@ export function CanvasStudioBoard({
       { hit: false, snap: false, role: "presentation", label: "Score Staff Chrome" },
     );
 
-    // 3. Draggable Note Palette chips right inside the Score Card header (drag onto staff/roll or click to append!)
+    // 4. Individual draggable musical note & rest tokens sitting on the Note Tray above the score
     const nextDynamicIds = new Set<string>();
-    const chipW = 54;
-    const chipH = 22;
-    const chipGap = 6;
-    const paletteRight = CARD_X + CARD_WIDTH - 12;
-    const paletteStartX =
-      paletteRight - (PALETTE_NOTES.length * chipW + (PALETTE_NOTES.length - 1) * chipGap);
-    const chipY = SCORE_CARD_Y + (TITLE_BAR_H - chipH) / 2;
+    const tokenW = 58;
+    const tokenH = 44;
+    const tokenGap = 10;
+    const trayRight = CARD_X + CARD_WIDTH - 14;
+    const trayStartX =
+      trayRight - (TRAY_NOTES.length * tokenW + (TRAY_NOTES.length - 1) * tokenGap);
+    const tokenY = NOTE_TRAY_Y + (NOTE_TRAY_H - tokenH) / 2;
 
-    PALETTE_NOTES.forEach((chip, idx) => {
-      const gid = `palette-note:${chip.ticks}`;
-      nextDynamicIds.add(gid);
-      const cx = paletteStartX + idx * (chipW + chipGap);
+    TRAY_NOTES.forEach((token, idx) => {
+      nextDynamicIds.add(token.id);
+      const tx = trayStartX + idx * (tokenW + tokenGap);
+      const isDraggingToken = paletteGhost?.tokenId === token.id;
       board.drawGroup(
-        gid,
+        token.id,
         (rec) => {
-          rec.beginPath();
-          rec.roundRect(cx, chipY, chipW, chipH, 6);
-          rec.fillStyle = dark ? "#2f3531" : "#ffffff";
-          rec.fill();
-          rec.strokeStyle = accentCol;
-          rec.lineWidth = 1.1;
-          rec.stroke();
-
-          rec.font = `700 11px ${FONT}`;
-          rec.fillStyle = accentCol;
-          rec.textAlign = "center";
-          rec.fillText(`+ ${chip.label}`, cx + chipW / 2, chipY + 15);
-          rec.textAlign = "start";
+          drawDraggableNoteTokenToCanvasIr(rec, {
+            x: tx,
+            y: tokenY,
+            width: tokenW,
+            height: tokenH,
+            ticks: token.ticks,
+            kind: token.kind,
+            label: token.label,
+            dark,
+            inkCol: textCol,
+            mutedCol,
+            borderCol,
+            accentCol,
+            active: isDraggingToken,
+          });
         },
         {
           role: "button",
-          label: `Add ${chip.label} note (drag onto staff or click)`,
+          label: `Drag ${token.name} onto score`,
           snap: false,
         },
       );
@@ -784,6 +907,7 @@ export function CanvasStudioBoard({
               isPlaying: playingEvent?.id === bar.eventId,
               isOutOfRange: outOfRangeEventIds.has(bar.eventId),
               dragMidiDelta: dragForThis?.deltaSemitones,
+              dragDeltaX: dragForThis?.deltaX,
               dragDelete: dragForThis?.deleteIntent,
               resizeDurationTick: resizeForThis?.durationTick,
             });
@@ -899,7 +1023,23 @@ export function CanvasStudioBoard({
           }
         }
 
-        // Live ghost preview when dragging a note from the palette onto the staff or piano roll
+        // Live vertical swap/reorder insertion indicator when dragging a note horizontally
+        const activeReorder = dragPreview?.reorderTarget ?? pianoRollDrag?.reorderTarget;
+        if (activeReorder) {
+          rec.beginPath();
+          rec.moveTo(activeReorder.cursorX, activeReorder.topY);
+          rec.lineTo(activeReorder.cursorX, activeReorder.bottomY);
+          rec.strokeStyle = accentCol;
+          rec.lineWidth = 2.6;
+          rec.stroke();
+
+          rec.beginPath();
+          rec.arc(activeReorder.cursorX, activeReorder.topY, 4, 0, Math.PI * 2);
+          rec.fillStyle = accentCol;
+          rec.fill();
+        }
+
+        // Live ghost preview when dragging a note or rest from the visual Note Tray onto the score
         if (paletteGhost) {
           if (paletteGhost.staffSlot) {
             const s = paletteGhost.staffSlot;
@@ -918,7 +1058,11 @@ export function CanvasStudioBoard({
             rec.font = `700 11px ${FONT}`;
             rec.fillStyle = accentCol;
             rec.textAlign = "center";
-            rec.fillText(`+ ${noteName(s.midi)}`, s.cursorX, s.staffTop - 6);
+            rec.fillText(
+              paletteGhost.kind === "rest" ? "+ Rest" : `+ ${noteName(s.midi)}`,
+              s.cursorX,
+              s.staffTop - 6,
+            );
             rec.textAlign = "start";
           } else if (paletteGhost.prTarget) {
             const t = paletteGhost.prTarget;

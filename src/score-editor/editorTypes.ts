@@ -130,6 +130,14 @@ export interface SetMetadataCommand {
   key?: Partial<EditableArrangementKey>;
 }
 
+export interface ReorderEventCommand {
+  type: "reorder-event";
+  eventId: string;
+  targetIndex: number;
+  deltaSteps?: number;
+  midi?: number;
+}
+
 export type EditCommand =
   | SetPitchCommand
   | MovePitchDiatonicallyCommand
@@ -137,6 +145,7 @@ export type EditCommand =
   | SetDurationCommand
   | InsertEventCommand
   | DeleteEventCommand
+  | ReorderEventCommand
   | ConvertNoteRestCommand
   | SplitEventCommand
   | MergeEventsCommand
