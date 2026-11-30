@@ -240,6 +240,63 @@ test("visual Note Tray drag adds notes, horizontal drag swaps notes, dragging of
   await page.getByTestId("studio-play-btn").click();
 });
 
+test("sharp/flat/natural accidentals and all 7 skeuomorphic instruments work cleanly", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "desktop Canvas Studio test");
+  const pageErrors: string[] = [];
+  const failedAssetUrls: string[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+  page.on("response", (res) => {
+    if (res.url().includes("/assets/instruments/") && res.status() >= 400) {
+      failedAssetUrls.push(`${res.status()} ${res.url()}`);
+    }
+  });
+
+  await page.goto("tools/score-import/");
+  await expect(page.getByTestId("canvas-ir-board")).toBeVisible();
+
+  const editPill = page.getByTestId("canvas-floating-edit-pill");
+  const readout = page.getByTestId("canvas-selected-readout");
+  await expect(readout).toContainText("E4");
+
+  // 1. Apply sharp (♯), flat (♭), and natural (♮) via the Floating Edit Pill
+  await editPill.getByRole("button", { name: "Sharp", exact: true }).click();
+  await expect(readout).toContainText("E♯4");
+
+  await editPill.getByRole("button", { name: "Flat", exact: true }).click();
+  await expect(readout).toContainText("E♭4");
+
+  await editPill.getByRole("button", { name: "Natural", exact: true }).click();
+  await expect(readout).toContainText("E4");
+
+  // 2. Apply sharp via keyboard shortcut '#'
+  await page.keyboard.press("#");
+  await expect(readout).toContainText("E♯4");
+  await page.keyboard.press("n");
+  await expect(readout).toContainText("E4");
+
+  // 3. Switch through every skeuomorphic instrument and verify clean rendering
+  const instrumentSelect = page.getByLabel("Instrument");
+  for (const id of [
+    "harmonica-c10",
+    "kalimba-17c",
+    "kalimba-34c",
+    "kalimba-41c",
+    "melodica-37",
+    "pontic-lyra",
+  ]) {
+    await instrumentSelect.selectOption(id);
+    await page.waitForTimeout(300);
+    if (id === "melodica-37" || id === "kalimba-34c" || id === "kalimba-41c") {
+      await page.screenshot({ path: `/tmp/canvas-studio-${id}.png` });
+    }
+  }
+
+  expect(failedAssetUrls).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
 test("phone Canvas Studio keeps viewport overflow-free and floating edit pill usable", async ({
   page,
 }, testInfo) => {

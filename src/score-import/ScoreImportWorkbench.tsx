@@ -13,6 +13,8 @@ import {
 import {
   EditorCommandHistory,
   createEditableArrangementFromCandidate,
+  midiFromWrittenPitch,
+  writtenPitchFromMidiAndPolicy,
 } from "../score-editor/EditableArrangement";
 import {
   selectAdjacentEvent,
@@ -405,6 +407,42 @@ export function ScoreImportWorkbench() {
             deltaSteps: e.key === "ArrowUp" ? 1 : -1,
           });
         }
+      } else if (
+        primary.kind === "note" &&
+        (e.key === "#" ||
+          e.key === "=" ||
+          e.key === "+" ||
+          e.key === "b" ||
+          e.key === "-" ||
+          e.key === "n" ||
+          e.key === "0")
+      ) {
+        e.preventDefault();
+        const targetAcc =
+          e.key === "#" || e.key === "=" || e.key === "+"
+            ? "sharp"
+            : e.key === "b" || e.key === "-"
+              ? "flat"
+              : "natural";
+        const basePitch =
+          primary.writtenPitch ??
+          writtenPitchFromMidiAndPolicy(
+            primary.midi ?? 60,
+            targetAcc === "flat" ? "flats" : "sharps",
+          );
+        const nextWrittenPitch = {
+          step: basePitch.step,
+          octave: basePitch.octave,
+          accidental: targetAcc === "natural" ? undefined : targetAcc,
+        } as const;
+        const nextMidi = midiFromWrittenPitch(nextWrittenPitch);
+        executeCommand({
+          type: "set-pitch",
+          eventId: primary.id,
+          midi: nextMidi,
+          writtenPitch: nextWrittenPitch,
+        });
+        auditionNote(nextMidi);
       } else if (e.key === "r" || e.key === "R") {
         e.preventDefault();
         executeCommand({
