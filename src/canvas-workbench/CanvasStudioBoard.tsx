@@ -15,8 +15,13 @@ import {
   getSkeuomorphicAssetSpec,
   resolveInstrumentAssetUrl,
 } from "../instruments/skeuomorphicInstrumentCanvas";
+import type { WrittenPitch } from "../music/melody";
 import { noteName } from "../music/pitch";
-import { formatWrittenPitch } from "../score-editor/EditableArrangement";
+import {
+  formatWrittenPitch,
+  midiFromWrittenPitch,
+  writtenPitchFromMidiAndPolicy,
+} from "../score-editor/EditableArrangement";
 import {
   CANONICAL_PPQ,
   DURATION_PRESETS,
@@ -97,6 +102,28 @@ const TRAY_NOTES = [
   },
 ] as const;
 
+const TRAY_ACCIDENTALS = [
+  { id: "tray-accidental:flat", value: "flat" as const, glyph: "♭", name: "Flat" },
+  { id: "tray-accidental:natural", value: "natural" as const, glyph: "♮", name: "Natural" },
+  { id: "tray-accidental:sharp", value: "sharp" as const, glyph: "♯", name: "Sharp" },
+] as const;
+
+function applyAccidentalToNaturalMidi(
+  naturalMidi: number,
+  accidental: "flat" | "natural" | "sharp",
+): { midi: number; writtenPitch: WrittenPitch } {
+  const base = writtenPitchFromMidiAndPolicy(
+    naturalMidi,
+    accidental === "flat" ? "flats" : "sharps",
+  );
+  const writtenPitch: WrittenPitch = {
+    step: base.step,
+    octave: base.octave,
+    accidental: accidental === "natural" ? undefined : accidental,
+  };
+  return { midi: midiFromWrittenPitch(writtenPitch), writtenPitch };
+}
+
 export function CanvasStudioBoard({
   arrangement,
   instrumentId,
@@ -110,6 +137,7 @@ export function CanvasStudioBoard({
   onExecuteCommand,
   onAuditionNote,
 }: CanvasStudioBoardProps) {
+  const [trayAccidental, setTrayAccidental] = useState<"flat" | "natural" | "sharp">("natural");
   const [dragPreview, setDragPreview] = useState<{
     eventId: string;
     deltaSteps: number;
@@ -135,7 +163,7 @@ export function CanvasStudioBoard({
     durationTick: number;
     worldX: number;
     worldY: number;
-    staffSlot: StaffInsertSlot | null;
+    staffSlot: (StaffInsertSlot & { readonly writtenPitch?: WrittenPitch }) | null;
     prTarget: { readonly midi: number; readonly tick: number } | null;
   } | null>(null);
 
@@ -264,6 +292,7 @@ export function CanvasStudioBoard({
     engraved,
     pianoRollLayout,
     selectedEvent,
+    trayAccidental,
     scoreCardX,
     scoreCardY,
     scoreCardH,
@@ -282,6 +311,7 @@ export function CanvasStudioBoard({
     engraved,
     pianoRollLayout,
     selectedEvent,
+    trayAccidental,
     scoreCardX,
     scoreCardY,
     scoreCardH,
@@ -317,6 +347,19 @@ export function CanvasStudioBoard({
         selected: (ids) => {
           if (syncingBoardSelectionRef.current) return;
           const reversed = [...ids].reverse();
+
+          // Clicking ♭ / ♮ / ♯ in the Visual Note Tray toggles the accidental for dragged notes
+          const accId = reversed.find(
+            (id) => id.startsWith("tray-accidental:") && !id.includes("/"),
+          );
+          if (accId) {
+            const val = accId.slice("tray-accidental:".length);
+            if (val === "flat" || val === "natural" || val === "sharp") {
+              setTrayAccidental(val);
+            }
+            return;
+          }
+
           const noteGroupId = reversed.find(
             (id) =>
               (id.startsWith("canvas-note:") || id.startsWith("pr-note:")) && !id.includes("/"),
@@ -342,7 +385,11 @@ export function CanvasStudioBoard({
           if (paletteId) {
             if (paletteId.startsWith("palette-note:")) {
               const refEv = callbacksRef.current.selectedEvent;
-              const midi = refEv?.kind === "note" && refEv.midi !== undefined ? refEv.midi : 64;
+              const baseMidi = refEv?.kind === "note" && refEv.midi !== undefined ? refEv.midi : 64;
+              const { midi } = applyAccidentalToNaturalMidi(
+                baseMidi,
+                callbacksRef.current.trayAccidental,
+              );
               callbacksRef.current.onAuditionNote(midi);
             }
             return;
@@ -379,6 +426,18 @@ export function CanvasStudioBoard({
           // NOTE: e.target is a child op ID (e.g. "canvas-note:ev_3/0"); the outermost group is at the end of e.path
           const reversedPath = [...e.path].reverse();
 
+          // 0. Click on ♭ / ♮ / ♯ in the Visual Note Tray toggles the accidental mode immediately
+          const accId = reversedPath.find(
+            (id) => id.startsWith("tray-accidental:") && !id.includes("/"),
+          );
+          if (accId) {
+            const val = accId.slice("tray-accidental:".length);
+            if (val === "flat" || val === "natural" || val === "sharp") {
+              setTrayAccidental(val);
+            }
+            return null;
+          }
+
           // 1. Drag a Note/Rest token from the visual Note Tray above the score directly onto the Staff or Piano Roll
           const paletteId = reversedPath.find(
             (id) =>
@@ -391,7 +450,9 @@ export function CanvasStudioBoard({
               Number(paletteId.slice(isRest ? "palette-rest:".length : "palette-note:".length)) ||
               960;
             const kind: "note" | "rest" = isRest ? "rest" : "note";
-            let lastStaffSlot: StaffInsertSlot | null = null;
+            const activeAccidental = callbacksRef.current.trayAccidental;
+            let lastStaffSlot: (StaffInsertSlot & { readonly writtenPitch?: WrittenPitch }) | null =
+              null;
             let lastPrTarget: { readonly midi: number; readonly tick: number } | null = null;
             let lastAuditionedMidi: number | null = null;
 
@@ -406,7 +467,7 @@ export function CanvasStudioBoard({
                 }
               } else {
                 lastPrTarget = null;
-                lastStaffSlot = eng
+                const rawSlot = eng
                   ? staffPointToMidiAndSlot(
                       eng,
                       callbacksRef.current.scoreX,
@@ -415,6 +476,16 @@ export function CanvasStudioBoard({
                       world.y,
                     )
                   : null;
+                if (rawSlot && !isRest) {
+                  const pitched = applyAccidentalToNaturalMidi(rawSlot.midi, activeAccidental);
+                  lastStaffSlot = {
+                    ...rawSlot,
+                    midi: pitched.midi,
+                    writtenPitch: pitched.writtenPitch,
+                  };
+                } else {
+                  lastStaffSlot = rawSlot;
+                }
                 if (!isRest && lastStaffSlot && lastStaffSlot.midi !== lastAuditionedMidi) {
                   lastAuditionedMidi = lastStaffSlot.midi;
                   callbacksRef.current.onAuditionNote(lastStaffSlot.midi);
@@ -453,6 +524,7 @@ export function CanvasStudioBoard({
                     kind,
                     durationTick,
                     midi: isRest ? undefined : lastStaffSlot.midi,
+                    writtenPitch: isRest ? undefined : lastStaffSlot.writtenPitch,
                   });
                 }
               },
@@ -941,22 +1013,28 @@ export function CanvasStudioBoard({
       { hit: false, snap: false, role: "presentation", label: "Score Staff Chrome" },
     );
 
-    // 4. Movable drag handles for Note Tray & Score Card header + Draggable note tokens on the Note Tray
+    // 4. Movable drag handles for Note Tray & Score Card header + Accidental toggles + Draggable note tokens
     const nextDynamicIds = new Set<string>();
     const tokenW = 58;
     const tokenH = 44;
-    const tokenGap = 10;
+    const tokenGap = 8;
+    const accBtnW = 30;
+    const accBtnH = 34;
+    const accGap = 4;
     const trayRight = trayX + CARD_WIDTH - 14;
     const trayStartX =
       trayRight - (TRAY_NOTES.length * tokenW + (TRAY_NOTES.length - 1) * tokenGap);
+    const accGroupW = TRAY_ACCIDENTALS.length * accBtnW + (TRAY_ACCIDENTALS.length - 1) * accGap;
+    const accStartX = trayStartX - accGroupW - 14;
     const tokenY = trayY + (NOTE_TRAY_H - tokenH) / 2;
+    const accY = trayY + (NOTE_TRAY_H - accBtnH) / 2;
 
     nextDynamicIds.add("note-tray-handle");
     board.drawGroup(
       "note-tray-handle",
       (rec) => {
         rec.fillStyle = "rgba(0, 0, 0, 0.001)";
-        rec.fillRect(trayX, trayY, Math.max(120, trayStartX - trayX - 8), NOTE_TRAY_H);
+        rec.fillRect(trayX, trayY, Math.max(100, accStartX - trayX - 8), NOTE_TRAY_H);
       },
       { role: "button", label: "Move Visual Note Tray on canvas", snap: false },
     );
@@ -970,6 +1048,41 @@ export function CanvasStudioBoard({
       },
       { role: "button", label: "Move Score Card on canvas", snap: false },
     );
+
+    TRAY_ACCIDENTALS.forEach((acc, idx) => {
+      nextDynamicIds.add(acc.id);
+      const ax = accStartX + idx * (accBtnW + accGap);
+      const isSelectedAcc = trayAccidental === acc.value;
+      board.drawGroup(
+        acc.id,
+        (rec) => {
+          rec.beginPath();
+          rec.roundRect(ax, accY, accBtnW, accBtnH, 8);
+          rec.fillStyle = isSelectedAcc
+            ? dark
+              ? "rgba(142, 192, 255, 0.24)"
+              : "rgba(27, 82, 147, 0.14)"
+            : dark
+              ? "#252926"
+              : "#ffffff";
+          rec.fill();
+          rec.strokeStyle = isSelectedAcc ? accentCol : borderCol;
+          rec.lineWidth = isSelectedAcc ? 1.6 : 1;
+          rec.stroke();
+
+          rec.font = `700 15px ${FONT}`;
+          rec.fillStyle = isSelectedAcc ? accentCol : textCol;
+          rec.textAlign = "center";
+          rec.fillText(acc.glyph, ax + accBtnW / 2, accY + 23);
+          rec.textAlign = "start";
+        },
+        {
+          role: "button",
+          label: `Set note tray accidental to ${acc.name}`,
+          snap: false,
+        },
+      );
+    });
 
     TRAY_NOTES.forEach((token, idx) => {
       nextDynamicIds.add(token.id);
@@ -986,6 +1099,7 @@ export function CanvasStudioBoard({
             ticks: token.ticks,
             kind: token.kind,
             label: token.label,
+            accidental: token.kind === "note" ? trayAccidental : undefined,
             dark,
             inkCol: textCol,
             mutedCol,
@@ -1206,7 +1320,9 @@ export function CanvasStudioBoard({
             rec.fillStyle = accentCol;
             rec.textAlign = "center";
             rec.fillText(
-              paletteGhost.kind === "rest" ? "+ Rest" : `+ ${noteName(s.midi)}`,
+              paletteGhost.kind === "rest"
+                ? "+ Rest"
+                : `+ ${formatWrittenPitch(s.writtenPitch, s.midi)}`,
               s.cursorX,
               s.staffTop - 6,
             );
@@ -1327,6 +1443,7 @@ export function CanvasStudioBoard({
     scoreX,
     scoreY,
     trayOffset,
+    trayAccidental,
     instOffset,
     imageLoadTick,
     selectedEventIds,
@@ -1354,6 +1471,34 @@ export function CanvasStudioBoard({
 
   const canMerge = selectedEventIds.length >= 2;
   const canSplit = Boolean(selectedEvent && selectedEvent.durationTick >= 240);
+
+  const applyAccidentalToSelected = (targetAccidental: "flat" | "natural" | "sharp") => {
+    if (!selectedEvent || selectedEvent.kind !== "note") return;
+    const basePitch =
+      selectedEvent.writtenPitch ??
+      writtenPitchFromMidiAndPolicy(
+        selectedEvent.midi ?? 60,
+        targetAccidental === "flat" ? "flats" : "sharps",
+      );
+    const nextWrittenPitch: WrittenPitch = {
+      step: basePitch.step,
+      octave: basePitch.octave,
+      accidental: targetAccidental === "natural" ? undefined : targetAccidental,
+    };
+    const nextMidi = midiFromWrittenPitch(nextWrittenPitch);
+    onExecuteCommand({
+      type: "set-pitch",
+      eventId: selectedEvent.id,
+      midi: nextMidi,
+      writtenPitch: nextWrittenPitch,
+    });
+    onAuditionNote(nextMidi);
+  };
+
+  const selectedAccidental =
+    selectedEvent?.kind === "note"
+      ? (selectedEvent.writtenPitch?.accidental ?? "natural")
+      : "natural";
 
   return (
     <div className="canvas-studio-stage-shell" data-testid="canvas-studio-shell">
@@ -1407,6 +1552,36 @@ export function CanvasStudioBoard({
               }
             >
               ↓
+            </button>
+            <button
+              type="button"
+              title="Flat (b)"
+              aria-label="Flat"
+              disabled={selectedEvent.kind !== "note"}
+              className={selectedAccidental === "flat" ? "active" : ""}
+              onClick={() => applyAccidentalToSelected("flat")}
+            >
+              ♭
+            </button>
+            <button
+              type="button"
+              title="Natural (n)"
+              aria-label="Natural"
+              disabled={selectedEvent.kind !== "note"}
+              className={selectedAccidental === "natural" ? "active" : ""}
+              onClick={() => applyAccidentalToSelected("natural")}
+            >
+              ♮
+            </button>
+            <button
+              type="button"
+              title="Sharp (#)"
+              aria-label="Sharp"
+              disabled={selectedEvent.kind !== "note"}
+              className={selectedAccidental === "sharp" ? "active" : ""}
+              onClick={() => applyAccidentalToSelected("sharp")}
+            >
+              ♯
             </button>
             <button
               type="button"

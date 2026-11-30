@@ -24,26 +24,40 @@ export const SKEUOMORPHIC_ASSETS: Readonly<Record<string, SkeuomorphicAssetSpec>
     width: 680,
     height: 192,
   },
+  "harmonica-c10": {
+    instrumentId: "harmonica-c10",
+    assetKey: "skeuo:harmonica-c10",
+    relativePath: "assets/instruments/harmonica-10h.webp",
+    width: 640,
+    height: 176,
+  },
   "melodica-37": {
     instrumentId: "melodica-37",
     assetKey: "skeuo:melodica-37",
     relativePath: "assets/instruments/melodica-37.webp",
-    width: 720,
-    height: 186,
+    width: 740,
+    height: 190,
+  },
+  "kalimba-17c": {
+    instrumentId: "kalimba-17c",
+    assetKey: "skeuo:kalimba-17c",
+    relativePath: "assets/instruments/kalimba-17.webp",
+    width: 248,
+    height: 346,
   },
   "kalimba-34c": {
     instrumentId: "kalimba-34c",
     assetKey: "skeuo:kalimba-34c",
     relativePath: "assets/instruments/kalimba-34.webp",
-    width: 240,
-    height: 346,
+    width: 244,
+    height: 356,
   },
   "kalimba-41c": {
     instrumentId: "kalimba-41c",
     assetKey: "skeuo:kalimba-41c",
     relativePath: "assets/instruments/kalimba-41.webp",
-    width: 380,
-    height: 290,
+    width: 396,
+    height: 310,
   },
   "pontic-lyra": {
     instrumentId: "pontic-lyra",
@@ -209,15 +223,17 @@ function drawHarmonica12Overlay(
 ): void {
   const { x, y, w, h, primaryPlacement, activeMidis, isPlaying, accentCol, playingCol, drawCol } =
     opts;
-  // Calibrated directly to harmonica-12h.webp's 12 rectangular mouthpiece holes
-  const holesStartX = x + w * 0.104;
-  const holesSpanW = w * 0.728;
-  const holeSlotW = holesSpanW / 12;
-  const holeY = y + h * 0.605;
-  const holeH = h * 0.195;
+  const isTenHole = profile.id === "harmonica-c10";
+  const holeCount = isTenHole ? 10 : 12;
+  // Calibrated directly to harmonica-10h.webp (10 holes) and harmonica-12h.webp (12 holes)
+  const holesStartX = x + w * (isTenHole ? 0.122 : 0.104);
+  const holesSpanW = w * (isTenHole ? 0.688 : 0.728);
+  const holeSlotW = holesSpanW / holeCount;
+  const holeY = y + h * (isTenHole ? 0.625 : 0.605);
+  const holeH = h * (isTenHole ? 0.175 : 0.195);
 
   const all = profile.allPlacements();
-  for (let hole = 1; hole <= 12; hole++) {
+  for (let hole = 1; hole <= holeCount; hole++) {
     const blowOut = all.find((p) => p.hole === hole && p.breath === "blow" && p.slide !== "in");
     const holeMidis = all.filter((p) => p.hole === hole).map((p) => p.pitchMidi);
     const isTarget = primaryPlacement?.hole === hole;
@@ -276,9 +292,9 @@ function drawHarmonica12Overlay(
   const slideIn = primaryPlacement?.slide === "in";
   if (slideIn) {
     const sx = x + w * 0.905;
-    const sy = y + h * 0.56;
+    const sy = y + h * 0.54;
     const sw = w * 0.088;
-    const sh = h * 0.26;
+    const sh = h * 0.28;
     rec.beginPath();
     rec.roundRect(sx, sy, sw, sh, 8);
     rec.fillStyle = "rgba(251, 191, 36, 0.38)";
@@ -311,11 +327,12 @@ function drawMelodica37Overlay(
   },
 ): void {
   const { x, y, w, h, targetMidi, activeMidis, isPlaying, accentCol, playingCol } = opts;
-  const keysX = x + w * 0.123;
-  const keysW = w * 0.798;
-  const keysY = y + h * 0.15;
-  const whiteH = h * 0.7;
-  const blackH = whiteH * 0.62;
+  // Exact keybed opening ratios matching melodica-37.webp (F3–F6: 22 white + 15 black keys)
+  const keysX = x + w * 0.1217;
+  const keysW = w * 0.8163;
+  const keysY = y + h * 0.1144;
+  const whiteH = h * 0.6992;
+  const blackH = whiteH * 0.625;
 
   const all = profile.allPlacements();
   const whiteKeys = all.filter((k) => !k.isBlackKey);
@@ -330,7 +347,7 @@ function drawMelodica37Overlay(
       meta: { role: "button", label: k.label, pitchMidi: k.pitchMidi, snap: false },
     });
     rec.beginPath();
-    rec.roundRect(kx + 1, keysY + 1, whiteW - 2, whiteH - 2, 3);
+    rec.roundRect(kx + 0.8, keysY + 1, whiteW - 1.6, whiteH - 2, 2.5);
     if (isActive) {
       rec.fillStyle = isPlaying ? "rgba(74, 222, 128, 0.45)" : "rgba(56, 189, 248, 0.38)";
       rec.fill();
@@ -351,7 +368,7 @@ function drawMelodica37Overlay(
       whiteIdx++;
       continue;
     }
-    const bw = whiteW * 0.62;
+    const bw = whiteW * 0.6;
     const bx = keysX + whiteIdx * whiteW - bw / 2;
     const isActive = k.pitchMidi === targetMidi || activeMidis.has(k.pitchMidi);
     rec.beginGroup({
@@ -359,7 +376,7 @@ function drawMelodica37Overlay(
       meta: { role: "button", label: k.label, pitchMidi: k.pitchMidi, snap: false },
     });
     rec.beginPath();
-    rec.roundRect(bx, keysY + 1, bw, blackH, 3);
+    rec.roundRect(bx, keysY + 1, bw, blackH, 2.5);
     if (isActive) {
       rec.fillStyle = isPlaying ? "rgba(74, 222, 128, 0.68)" : "rgba(56, 189, 248, 0.62)";
       rec.fill();
@@ -393,10 +410,13 @@ function drawChromaticKalimbaOverlay(
   const all = profile.allPlacements();
   const lower = all.filter((p) => p.layer !== "upper");
   const upper = all.filter((p) => p.layer === "upper");
+  const isDoubleLayer = upper.length > 0;
 
-  const spanX = x + w * 0.12;
-  const spanW = w * 0.76;
-  const bridgeY = y + h * 0.24;
+  // Calibrated to kalimba-17.webp (single row) vs kalimba-34.webp / kalimba-41.webp (stacked 2-row)
+  const spanX = x + w * (isDoubleLayer ? 0.032 : 0.075);
+  const spanW = w * (isDoubleLayer ? 0.936 : 0.85);
+  const lowerBridgeY = y + h * (isDoubleLayer ? 0.21 : 0.22);
+  const upperBridgeY = y + h * 0.175;
 
   const drawRow = (row: readonly InstrumentPlacement[], isUpper: boolean) => {
     const count = Math.max(1, row.length);
@@ -404,11 +424,11 @@ function drawChromaticKalimbaOverlay(
     row.forEach((p, idx) => {
       const rank = p.rankFromCenter ?? Math.abs(idx - Math.floor(count / 2));
       const maxRank = Math.ceil(count / 2);
-      const frac = 1 - (rank / Math.max(1, maxRank)) * 0.48;
-      const tineLen = h * (isUpper ? 0.28 : 0.38) * frac;
-      const tx = spanX + idx * step + 1;
-      const tw = Math.max(5, step - 2);
-      const ty = bridgeY + (isUpper ? -h * 0.02 : h * 0.03);
+      const frac = 1 - (rank / Math.max(1, maxRank)) * (isDoubleLayer ? 0.44 : 0.48);
+      const tineLen = h * (isUpper ? 0.31 : isDoubleLayer ? 0.43 : 0.35) * frac;
+      const tx = spanX + idx * step + 0.8;
+      const tw = Math.max(4.5, step - 1.6);
+      const ty = isUpper ? upperBridgeY : lowerBridgeY;
       const isActive = primaryPlacement?.id === p.id || activeMidis.has(p.pitchMidi);
 
       rec.beginGroup({
@@ -416,7 +436,7 @@ function drawChromaticKalimbaOverlay(
         meta: { role: "button", label: p.label, pitchMidi: p.pitchMidi, snap: false },
       });
       rec.beginPath();
-      rec.roundRect(tx, ty, tw, tineLen, 3);
+      rec.roundRect(tx, ty, tw, tineLen, 2.5);
       if (isActive) {
         const col = isPlaying ? playingCol : accentCol;
         rec.fillStyle = isPlaying ? "rgba(74, 222, 128, 0.56)" : "rgba(56, 189, 248, 0.5)";
@@ -428,7 +448,7 @@ function drawChromaticKalimbaOverlay(
         // Floating note pill at the vibrating tine tip
         const tipY = ty + tineLen + 4;
         rec.beginPath();
-        rec.roundRect(tx + tw / 2 - 18, tipY, 36, 17, 8);
+        rec.roundRect(tx + tw / 2 - 20, tipY, 40, 17, 8);
         rec.fillStyle = col;
         rec.fill();
         rec.font = `700 10px ${FONT}`;
@@ -445,12 +465,14 @@ function drawChromaticKalimbaOverlay(
   };
 
   drawRow(lower, false);
-  drawRow(upper, true);
+  if (isDoubleLayer) {
+    drawRow(upper, true);
+  }
 }
 
 function drawPonticLyraOverlay(
   rec: RecordingContext,
-  profile: PortableInstrumentProfile,
+  _profile: PortableInstrumentProfile,
   opts: {
     x: number;
     y: number;
@@ -463,7 +485,7 @@ function drawPonticLyraOverlay(
   },
 ): void {
   const { x, y, w, h, primaryPlacement, isPlaying, accentCol, playingCol } = opts;
-  const openMidis = [69, 64, 59]; // A4, E4, B3
+  const openMidis = [57, 62, 67]; // A3, D4, G4 matching instrumentProfiles.ts
   const stringXs = [x + w * 0.44, x + w * 0.5, x + w * 0.56];
   const nutY = y + h * 0.25;
   const bridgeY = y + h * 0.72;

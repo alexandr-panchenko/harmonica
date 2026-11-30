@@ -749,6 +749,7 @@ export function drawDraggableNoteTokenToCanvasIr(
     readonly ticks: number;
     readonly kind: "note" | "rest";
     readonly label: string;
+    readonly accidental?: "sharp" | "flat" | "natural";
     readonly dark: boolean;
     readonly inkCol: string;
     readonly mutedCol: string;
@@ -757,8 +758,21 @@ export function drawDraggableNoteTokenToCanvasIr(
     readonly active?: boolean;
   },
 ): void {
-  const { x, y, width, height, ticks, kind, label, dark, inkCol, mutedCol, borderCol, accentCol } =
-    opts;
+  const {
+    x,
+    y,
+    width,
+    height,
+    ticks,
+    kind,
+    label,
+    accidental,
+    dark,
+    inkCol,
+    mutedCol,
+    borderCol,
+    accentCol,
+  } = opts;
 
   // Tactile note tile background
   rec.beginPath();
@@ -775,7 +789,8 @@ export function drawDraggableNoteTokenToCanvasIr(
   rec.lineWidth = opts.active ? 1.6 : 1;
   rec.stroke();
 
-  const cx = x + width / 2;
+  const hasAcc = kind === "note" && (accidental === "sharp" || accidental === "flat");
+  const cx = x + width / 2 + (hasAcc ? 4 : 0);
   const headY = y + height - 19;
   const glyphCol = opts.active ? accentCol : inkCol;
 
@@ -796,6 +811,14 @@ export function drawDraggableNoteTokenToCanvasIr(
     const isHollow = ticks >= 1920; // Whole (3840) or Half (1920)
     const hasStem = ticks < 3840;
     const flagCount = ticks <= 240 ? 2 : ticks <= 480 ? 1 : 0;
+
+    if (hasAcc) {
+      rec.font = `700 13px ${FONT}`;
+      rec.fillStyle = accentCol;
+      rec.textAlign = "center";
+      rec.fillText(accidental === "sharp" ? "♯" : "♭", cx - 13, headY + 4);
+      rec.textAlign = "start";
+    }
 
     // Tilted oval notehead
     rec.save();
@@ -842,6 +865,6 @@ export function drawDraggableNoteTokenToCanvasIr(
   rec.font = `600 9.5px ${FONT}`;
   rec.fillStyle = opts.active ? accentCol : mutedCol;
   rec.textAlign = "center";
-  rec.fillText(label, cx, y + height - 4);
+  rec.fillText(label, x + width / 2, y + height - 4);
   rec.textAlign = "start";
 }
