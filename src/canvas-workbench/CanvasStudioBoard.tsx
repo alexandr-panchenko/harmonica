@@ -43,6 +43,7 @@ import {
   type EngravedVectorScore,
 } from "./abcCanvasEngraver";
 import {
+  computeEngravedEventDurationSpan,
   computePianoRollLayout,
   drawDraggableNoteTokenToCanvasIr,
   drawPianoRollBarToCanvasIr,
@@ -557,46 +558,44 @@ export function CanvasStudioBoard({
             };
           }
 
-          // 1b. Drag a Staff note's bottom-right corner handle horizontally to make it longer or shorter!
+          // 1b. Drag a Staff note's horizontal duration-span anchor left/right to shorten or lengthen its duration proportionally!
           const staffResizeId = reversedPath.find(
             (id) => id.startsWith("canvas-note-resize:") && !id.includes("/"),
           );
           if (staffResizeId) {
             const evId = staffResizeId.slice("canvas-note-resize:".length);
             const ev = callbacksRef.current.arrangement.events.find((item) => item.id === evId);
-            if (!ev) return null;
-            callbacksRef.current.onSelectEvent(evId, false);
-            const startX = e.point.x;
-            const orderedSteps = [240, 480, 720, 960, 1440, 1920, 2880, 3840];
-            const startStepIdx = Math.max(
-              0,
-              orderedSteps.reduce(
-                (best, ticks, idx) =>
-                  Math.abs(ticks - ev.durationTick) <
-                  Math.abs(orderedSteps[best]! - ev.durationTick)
-                    ? idx
-                    : best,
-                3,
-              ),
+            const eng = callbacksRef.current.engraved;
+            if (!ev || !eng) return null;
+            const span = computeEngravedEventDurationSpan(
+              eng,
+              evId,
+              callbacksRef.current.scoreX,
+              callbacksRef.current.scoreY,
             );
+            if (!span) return null;
+            callbacksRef.current.onSelectEvent(evId, false);
+            const staffSnapTicks = [240, 480, 960, 1440, 1920, 2880, 3840];
             let nextTicks = ev.durationTick;
             return {
               drag: (world) => {
-                const dx = world.x - startX;
-                const stepDelta = Math.round(dx / 22);
-                const nextIdx = Math.max(
-                  0,
-                  Math.min(orderedSteps.length - 1, startStepIdx + stepDelta),
-                );
-                const snapped = orderedSteps[nextIdx]!;
-                if (snapped !== nextTicks || Math.abs(dx) >= 2) {
-                  nextTicks = snapped;
-                  setStaffResize({
-                    eventId: evId,
-                    durationTick: snapped,
-                    previewDeltaX: dx,
-                  });
+                const draggedW = Math.max(8, world.x - span.startX);
+                const rawTicks = ev.durationTick * (draggedW / Math.max(12, span.width));
+                let snapped = 960;
+                let bestDist = Number.POSITIVE_INFINITY;
+                for (const candidate of staffSnapTicks) {
+                  const d = Math.abs(rawTicks - candidate);
+                  if (d < bestDist) {
+                    bestDist = d;
+                    snapped = candidate;
+                  }
                 }
+                nextTicks = snapped;
+                setStaffResize({
+                  eventId: evId,
+                  durationTick: snapped,
+                  previewDeltaX: draggedW - span.width,
+                });
               },
               end: () => {
                 setStaffResize(null);
@@ -1330,39 +1329,54 @@ export function CanvasStudioBoard({
           },
         );
 
-        // Corner duration-resize handle cleanly outside the bottom-right corner of the selected note's box
+        // Horizontal duration-span bar + right-edge resize anchor aligned to the note's true musical space on the staff
         const isSelectedNote = selectedSet.has(group.eventId);
         const isResizingThis = staffResize?.eventId === group.eventId;
         if (isSelectedNote || isResizingThis) {
-          const rid = `canvas-note-resize:${group.eventId}`;
-          nextDynamicIds.add(rid);
-          const hx = scoreX + group.x + group.width + 4;
-          const hy = scoreY + group.y + group.height + 1;
-          board.drawGroup(
-            rid,
-            (rec) => {
-              rec.beginPath();
-              rec.roundRect(hx, hy, 10, 10, 3);
-              rec.fillStyle = accentCol;
-              rec.fill();
-              rec.strokeStyle = "#ffffff";
-              rec.lineWidth = 1.3;
-              rec.stroke();
-              // Crisp diagonal grip mark inside corner handle
-              rec.beginPath();
-              rec.moveTo(hx + 3, hy + 7.5);
-              rec.lineTo(hx + 7.5, hy + 3);
-              rec.strokeStyle = "#ffffff";
-              rec.lineWidth = 1.2;
-              rec.stroke();
-            },
-            {
-              role: "button",
-              label: `Resize ${group.kind === "note" && group.midi !== undefined ? noteName(group.midi) : "Rest"} duration`,
-              eventId: group.eventId,
-              snap: false,
-            },
-          );
+          const span = computeEngravedEventDurationSpan(engraved, group.eventId, scoreX, scoreY);
+          if (span) {
+            const rid = `canvas-note-resize:${group.eventId}`;
+            nextDynamicIds.add(rid);
+            const handleW = 10;
+            const handleH = 18;
+            const hx = span.endX - handleW / 2;
+            const hy = span.y + span.height - handleH + 2;
+            board.drawGroup(
+              rid,
+              (rec) => {
+                // Subtle translucent horizontal duration-span bracket showing the exact space this note takes
+                rec.beginPath();
+                rec.roundRect(span.startX, span.y + span.height - 6, span.width, 6, 3);
+                rec.fillStyle = dark ? "rgba(142, 192, 255, 0.22)" : "rgba(27, 82, 147, 0.14)";
+                rec.fill();
+
+                // Crisp right-edge duration anchor pill at span.endX
+                rec.beginPath();
+                rec.roundRect(hx, hy, handleW, handleH, 4);
+                rec.fillStyle = accentCol;
+                rec.fill();
+                rec.strokeStyle = "#ffffff";
+                rec.lineWidth = 1.3;
+                rec.stroke();
+
+                // Subtle vertical grip lines inside anchor
+                rec.beginPath();
+                rec.moveTo(hx + 3.6, hy + 4.5);
+                rec.lineTo(hx + 3.6, hy + handleH - 4.5);
+                rec.moveTo(hx + 6.4, hy + 4.5);
+                rec.lineTo(hx + 6.4, hy + handleH - 4.5);
+                rec.strokeStyle = "#ffffff";
+                rec.lineWidth = 1.1;
+                rec.stroke();
+              },
+              {
+                role: "button",
+                label: `Resize ${group.kind === "note" && group.midi !== undefined ? noteName(group.midi) : "Rest"} duration`,
+                eventId: group.eventId,
+                snap: false,
+              },
+            );
+          }
         }
       }
     }
@@ -1405,14 +1419,19 @@ export function CanvasStudioBoard({
           }
         }
 
-        // Live horizontal duration-stretch ghost when dragging a staff note's corner handle
+        // Live horizontal duration-stretch/shrink ghost when dragging a staff note's duration anchor
         if (staffResize && engraved) {
-          const targetGroup = engraved.primaryGroupByEventId.get(staffResize.eventId);
-          if (targetGroup) {
-            const gx = scoreX + targetGroup.x;
-            const gy = scoreY + targetGroup.y;
-            const gw = Math.max(18, targetGroup.width + staffResize.previewDeltaX);
-            const gh = Math.max(22, targetGroup.height);
+          const span = computeEngravedEventDurationSpan(
+            engraved,
+            staffResize.eventId,
+            scoreX,
+            scoreY,
+          );
+          if (span) {
+            const gx = span.startX;
+            const gy = span.y;
+            const gw = Math.max(10, span.width + staffResize.previewDeltaX);
+            const gh = span.height;
             rec.beginPath();
             rec.roundRect(gx, gy, gw, gh, 5);
             rec.fillStyle = "rgba(27, 82, 147, 0.22)";
@@ -1425,13 +1444,13 @@ export function CanvasStudioBoard({
             const badge =
               preset?.id ?? `${Math.round((staffResize.durationTick / 960) * 100) / 100}b`;
             rec.beginPath();
-            rec.roundRect(gx + gw - 16, gy - 22, 36, 18, 9);
+            rec.roundRect(gx + gw - 18, gy - 22, 36, 18, 9);
             rec.fillStyle = accentCol;
             rec.fill();
             rec.font = `700 10px ${FONT}`;
             rec.fillStyle = "#ffffff";
             rec.textAlign = "center";
-            rec.fillText(badge, gx + gw + 2, gy - 9.5);
+            rec.fillText(badge, gx + gw, gy - 9.5);
             rec.textAlign = "start";
           }
         }

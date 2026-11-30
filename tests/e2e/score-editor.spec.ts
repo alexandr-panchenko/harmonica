@@ -297,21 +297,36 @@ test("sharp/flat/natural accidentals and all 7 skeuomorphic instruments work cle
   await page.getByTitle("Undo (Ctrl/Cmd+Z)").click();
   await expect(noteButtons).toHaveCount(15);
 
-  // 5. Drag Note #1 (E4) by its bottom-right corner resize handle to lengthen duration from 1/4 -> 1/2!
+  // 5. Drag Note #1 (E4) by its horizontal duration-span right-edge anchor: lengthen 1/4 -> 1/2, then shorten 1/2 -> 1/4!
   const note1X = canvasBox!.x + 178;
   const note1Y = canvasBox!.y + 224;
   await page.mouse.click(note1X, note1Y);
   const resizeHandle = page.getByRole("button", { name: "Resize E4 duration" });
   await expect(resizeHandle).toHaveCount(1);
   const handleBox = await resizeHandle.boundingBox();
-  const cornerX = handleBox ? handleBox.x + handleBox.width / 2 : canvasBox!.x + 190;
-  const cornerY = handleBox ? handleBox.y + handleBox.height / 2 : canvasBox!.y + 240;
-  await page.mouse.move(cornerX, cornerY);
+  expect(handleBox).not.toBeNull();
+  const anchorRightX = handleBox!.x + handleBox!.width - 4;
+  const anchorMidY = handleBox!.y + handleBox!.height / 2;
+  // Drag right to double the horizontal span (1/4 -> 1/2)
+  await page.mouse.move(anchorRightX, anchorMidY);
   await page.mouse.down();
-  await page.mouse.move(cornerX + 48, cornerY, { steps: 6 });
+  await page.mouse.move(anchorRightX + 42, anchorMidY, { steps: 6 });
   await page.mouse.up();
   await expect(editPill.getByRole("button", { name: "1/2", exact: true })).toHaveClass(/active/);
-  await page.getByTitle("Undo (Ctrl/Cmd+Z)").click();
+
+  // Now drag the 1/2-note's right-edge anchor LEFT halfway toward the notehead to shorten back to 1/4!
+  await page.waitForTimeout(100);
+  const halfHandleBox = await resizeHandle.boundingBox();
+  expect(halfHandleBox).not.toBeNull();
+  const halfRightX = halfHandleBox!.x + halfHandleBox!.width - 4;
+  const halfMidY = halfHandleBox!.y + halfHandleBox!.height / 2;
+  await page.mouse.move(halfRightX, halfMidY);
+  await page.mouse.down();
+  await page.mouse.move(halfRightX - Math.round(halfHandleBox!.width * 0.5), halfMidY, {
+    steps: 6,
+  });
+  await page.mouse.up();
+  await expect(editPill.getByRole("button", { name: /1\/4/ })).toHaveClass(/active/);
 
   // 6. Add Melodica & 41-Key Kalimba via Visual Instrument Dock (multiple instruments simultaneously!)
   await page.getByTestId("dock-inst-melodica-37").click();
