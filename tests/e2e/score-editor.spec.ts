@@ -139,10 +139,10 @@ test("direct canvas note click selects note, vertical drag changes pitch, and mi
   await page.mouse.click(note4X, note4Y);
   await expect(readout).toContainText("G4");
 
-  // Drag Note #4 (G4) upward by 24px (4 diatonic steps -> D5) directly on the canvas
+  // Drag Note #4 (G4) upward by 28px (chromatic semitones -> C5) directly on the canvas
   await page.mouse.move(note4X, note4Y);
   await page.mouse.down();
-  await page.mouse.move(note4X, note4Y - 24, { steps: 8 });
+  await page.mouse.move(note4X, note4Y - 28, { steps: 8 });
   await page.mouse.up();
   await expect(readout).toContainText(/[ABCDE]5/);
 
@@ -276,7 +276,20 @@ test("sharp/flat/natural accidentals and all 7 skeuomorphic instruments work cle
   await page.keyboard.press("n");
   await expect(readout).toContainText("E4");
 
-  // 3. Switch through every skeuomorphic instrument and verify clean rendering
+  // 3. Drag Note #4 (G4) upward by 9px (~5px past drag threshold = +1 semitone) to verify automatic sharp alteration sign (G♯4)
+  const canvasBox = await page.getByTestId("canvas-ir-board").boundingBox();
+  expect(canvasBox).not.toBeNull();
+  const note4X = canvasBox!.x + 299;
+  const note4Y = canvasBox!.y + 220;
+  await page.mouse.move(note4X, note4Y);
+  await page.mouse.down();
+  await page.mouse.move(note4X, note4Y - 9, { steps: 5 });
+  await page.mouse.up();
+  await expect(readout).toContainText("G♯4");
+  await page.getByTitle("Undo (Ctrl/Cmd+Z)").click();
+  await expect(readout).toContainText("G4");
+
+  // 4. Switch through every skeuomorphic instrument and verify clean rendering
   const instrumentSelect = page.getByLabel("Instrument");
   for (const id of [
     "harmonica-c10",
@@ -292,6 +305,15 @@ test("sharp/flat/natural accidentals and all 7 skeuomorphic instruments work cle
       await page.screenshot({ path: `/tmp/canvas-studio-${id}.png` });
     }
   }
+
+  // 5. Switch to Melodica and press directly on a key on the canvas to input a note into the score!
+  await instrumentSelect.selectOption("melodica-37");
+  await page.waitForTimeout(250);
+  const noteButtons = page.locator('[role="button"][aria-label^="Note "]');
+  await expect(noteButtons).toHaveCount(15);
+  // Click on the middle of the Melodica keyboard (center of canvas, below the score card)
+  await page.mouse.click(canvasBox!.x + 520, canvasBox!.y + 440);
+  await expect(noteButtons).toHaveCount(16);
 
   expect(failedAssetUrls).toEqual([]);
   expect(pageErrors).toEqual([]);

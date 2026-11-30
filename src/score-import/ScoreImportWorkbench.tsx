@@ -248,8 +248,17 @@ export function ScoreImportWorkbench() {
     (command: EditCommand) => {
       if (!historyRef.current) return;
       stopPlayback();
+      const prevIds = new Set(historyRef.current.project.arrangement.events.map((ev) => ev.id));
       const result = historyRef.current.execute(command);
       setEditorProject(result.project);
+      if (command.type === "insert-event") {
+        const inserted = result.project.arrangement.events.find((ev) => !prevIds.has(ev.id));
+        if (inserted) {
+          setSelection(selectSingleEvent(inserted.id));
+          setRevisionTick((t) => t + 1);
+          return;
+        }
+      }
       setSelection((prev) => syncSelectionAfterEdit(prev, result.project.arrangement.events));
       setRevisionTick((t) => t + 1);
     },

@@ -56,8 +56,8 @@ export const SKEUOMORPHIC_ASSETS: Readonly<Record<string, SkeuomorphicAssetSpec>
     instrumentId: "kalimba-41c",
     assetKey: "skeuo:kalimba-41c",
     relativePath: "assets/instruments/kalimba-41.webp",
-    width: 396,
-    height: 310,
+    width: 248,
+    height: 358,
   },
   "pontic-lyra": {
     instrumentId: "pontic-lyra",
@@ -79,6 +79,152 @@ export function resolveInstrumentAssetUrl(relativePath: string): string {
       : "/";
   const normalizedBase = base.endsWith("/") ? base : `${base}/`;
   return `${normalizedBase}${relativePath.replace(/^\/+/, "")}`;
+}
+
+export interface SkeuomorphicHitZone {
+  readonly id: string;
+  readonly label: string;
+  readonly pitchMidi: number;
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
+/**
+ * Computes exact interactive hit-zone rectangles for every hole, key, tine, or string on a
+ * skeuomorphic studio instrument so each one can be mounted as a top-level clickable CanvasIR group.
+ */
+export function computeSkeuomorphicHitZones(
+  profile: PortableInstrumentProfile,
+  spec: SkeuomorphicAssetSpec,
+  x: number,
+  y: number,
+): SkeuomorphicHitZone[] {
+  const w = spec.width;
+  const h = spec.height;
+  const zones: SkeuomorphicHitZone[] = [];
+
+  if (profile.family === "harmonica") {
+    const isTenHole = profile.id === "harmonica-c10";
+    const holeCount = isTenHole ? 10 : 12;
+    const holesStartX = x + w * (isTenHole ? 0.122 : 0.104);
+    const holesSpanW = w * (isTenHole ? 0.688 : 0.728);
+    const holeSlotW = holesSpanW / holeCount;
+    const holeY = y + h * (isTenHole ? 0.625 : 0.605);
+    const holeH = h * (isTenHole ? 0.175 : 0.195);
+    const all = profile.allPlacements();
+    for (let hole = 1; hole <= holeCount; hole++) {
+      const blowOut = all.find((p) => p.hole === hole && p.breath === "blow" && p.slide !== "in");
+      zones.push({
+        id: `hole-${hole}`,
+        label: `Harmonica hole ${hole} (${noteName(blowOut?.pitchMidi ?? 60)})`,
+        pitchMidi: blowOut?.pitchMidi ?? 60,
+        x: holesStartX + (hole - 1) * holeSlotW + 2,
+        y: holeY,
+        w: holeSlotW - 4,
+        h: holeH,
+      });
+    }
+  } else if (profile.family === "melodica") {
+    const keysX = x + w * 0.1217;
+    const keysW = w * 0.8163;
+    const keysY = y + h * 0.1144;
+    const whiteH = h * 0.6992;
+    const blackH = whiteH * 0.625;
+    const all = profile.allPlacements();
+    const whiteKeys = all.filter((k) => !k.isBlackKey);
+    const whiteW = keysW / Math.max(1, whiteKeys.length);
+
+    whiteKeys.forEach((k, idx) => {
+      zones.push({
+        id: `key-${k.pitchMidi}`,
+        label: k.label,
+        pitchMidi: k.pitchMidi,
+        x: keysX + idx * whiteW + 0.8,
+        y: keysY + 1,
+        w: whiteW - 1.6,
+        h: whiteH - 2,
+      });
+    });
+
+    let whiteIdx = 0;
+    for (const k of all) {
+      if (!k.isBlackKey) {
+        whiteIdx++;
+        continue;
+      }
+      const bw = whiteW * 0.6;
+      zones.push({
+        id: `key-${k.pitchMidi}`,
+        label: k.label,
+        pitchMidi: k.pitchMidi,
+        x: keysX + whiteIdx * whiteW - bw / 2,
+        y: keysY + 1,
+        w: bw,
+        h: blackH,
+      });
+    }
+  } else if (profile.family === "kalimba") {
+    const all = profile.allPlacements();
+    const lower = all.filter((p) => p.layer === "lower");
+    const middle = all.filter((p) => p.layer === "middle" || !p.layer);
+    const upper = all.filter((p) => p.layer === "upper");
+    const isMultiRow = lower.length > 0 || upper.length > 0;
+    const spanX = x + w * (isMultiRow ? 0.048 : 0.075);
+    const spanW = w * (isMultiRow ? 0.904 : 0.85);
+    const colStep = spanW / 17;
+
+    const pushTier = (row: readonly InstrumentPlacement[], tier: "lower" | "middle" | "upper") => {
+      for (const p of row) {
+        const col = p.tineIndex ?? 8;
+        const rank = p.rankFromCenter ?? Math.abs(col - 8);
+        const frac = 1 - (rank / 8) * 0.48;
+        const ty =
+          tier === "upper"
+            ? y + h * 0.135
+            : tier === "middle"
+              ? y + h * (isMultiRow ? 0.165 : 0.22)
+              : y + h * 0.2;
+        const tineLen =
+          tier === "upper"
+            ? h * 0.29 * frac
+            : tier === "middle"
+              ? h * (isMultiRow ? 0.38 : 0.35) * frac
+              : h * 0.44 * frac;
+        zones.push({
+          id: p.id,
+          label: p.label,
+          pitchMidi: p.pitchMidi,
+          x: spanX + col * colStep + 0.8,
+          y: ty,
+          w: Math.max(4.5, colStep - 1.6),
+          h: tineLen,
+        });
+      }
+    };
+    if (lower.length > 0) pushTier(lower, "lower");
+    pushTier(middle, "middle");
+    if (upper.length > 0) pushTier(upper, "upper");
+  } else if (profile.family === "pontic-lyra") {
+    const openMidis = [57, 62, 67];
+    const stringXs = [x + w * 0.44, x + w * 0.5, x + w * 0.56];
+    const nutY = y + h * 0.25;
+    const bridgeY = y + h * 0.72;
+    stringXs.forEach((sx, idx) => {
+      zones.push({
+        id: `lyra-string-${idx}`,
+        label: `Pontic Lyra string ${idx + 1} (${noteName(openMidis[idx]!)})`,
+        pitchMidi: openMidis[idx]!,
+        x: sx - 5,
+        y: nutY,
+        w: 10,
+        h: bridgeY - nutY,
+      });
+    });
+  }
+
+  return zones;
 }
 
 export interface DrawSkeuomorphicInstrumentOptions {
@@ -408,27 +554,39 @@ function drawChromaticKalimbaOverlay(
 ): void {
   const { x, y, w, h, primaryPlacement, activeMidis, isPlaying, accentCol, playingCol } = opts;
   const all = profile.allPlacements();
-  const lower = all.filter((p) => p.layer !== "upper");
+  const lower = all.filter((p) => p.layer === "lower");
+  const middle = all.filter((p) => p.layer === "middle" || !p.layer);
   const upper = all.filter((p) => p.layer === "upper");
-  const isDoubleLayer = upper.length > 0;
+  const isMultiRow = lower.length > 0 || upper.length > 0;
 
-  // Calibrated to kalimba-17.webp (single row) vs kalimba-34.webp / kalimba-41.webp (stacked 2-row)
-  const spanX = x + w * (isDoubleLayer ? 0.032 : 0.075);
-  const spanW = w * (isDoubleLayer ? 0.936 : 0.85);
-  const lowerBridgeY = y + h * (isDoubleLayer ? 0.21 : 0.22);
-  const upperBridgeY = y + h * 0.175;
+  // All Seeds 17 / 34 / 41 kalimbas share the exact 17-column grid (col 0..16, center = 8)
+  const colCount = 17;
+  const spanX = x + w * (isMultiRow ? 0.048 : 0.075);
+  const spanW = w * (isMultiRow ? 0.904 : 0.85);
+  const colStep = spanW / colCount;
 
-  const drawRow = (row: readonly InstrumentPlacement[], isUpper: boolean) => {
-    const count = Math.max(1, row.length);
-    const step = spanW / count;
-    row.forEach((p, idx) => {
-      const rank = p.rankFromCenter ?? Math.abs(idx - Math.floor(count / 2));
-      const maxRank = Math.ceil(count / 2);
-      const frac = 1 - (rank / Math.max(1, maxRank)) * (isDoubleLayer ? 0.44 : 0.48);
-      const tineLen = h * (isUpper ? 0.31 : isDoubleLayer ? 0.43 : 0.35) * frac;
-      const tx = spanX + idx * step + 0.8;
-      const tw = Math.max(4.5, step - 1.6);
-      const ty = isUpper ? upperBridgeY : lowerBridgeY;
+  const drawTier = (row: readonly InstrumentPlacement[], tier: "lower" | "middle" | "upper") => {
+    for (const p of row) {
+      const col = p.tineIndex ?? 8;
+      const rank = p.rankFromCenter ?? Math.abs(col - 8);
+      const frac = 1 - (rank / 8) * (isMultiRow ? 0.48 : 0.48);
+
+      const ty =
+        tier === "upper"
+          ? y + h * 0.135
+          : tier === "middle"
+            ? y + h * (isMultiRow ? 0.165 : 0.22)
+            : y + h * 0.2;
+
+      const tineLen =
+        tier === "upper"
+          ? h * 0.29 * frac
+          : tier === "middle"
+            ? h * (isMultiRow ? 0.38 : 0.35) * frac
+            : h * 0.44 * frac;
+
+      const tx = spanX + col * colStep + 0.8;
+      const tw = Math.max(4.5, colStep - 1.6);
       const isActive = primaryPlacement?.id === p.id || activeMidis.has(p.pitchMidi);
 
       rec.beginGroup({
@@ -438,10 +596,10 @@ function drawChromaticKalimbaOverlay(
       rec.beginPath();
       rec.roundRect(tx, ty, tw, tineLen, 2.5);
       if (isActive) {
-        const col = isPlaying ? playingCol : accentCol;
+        const colColor = isPlaying ? playingCol : accentCol;
         rec.fillStyle = isPlaying ? "rgba(74, 222, 128, 0.56)" : "rgba(56, 189, 248, 0.5)";
         rec.fill();
-        rec.strokeStyle = col;
+        rec.strokeStyle = colColor;
         rec.lineWidth = 2;
         rec.stroke();
 
@@ -449,7 +607,7 @@ function drawChromaticKalimbaOverlay(
         const tipY = ty + tineLen + 4;
         rec.beginPath();
         rec.roundRect(tx + tw / 2 - 20, tipY, 40, 17, 8);
-        rec.fillStyle = col;
+        rec.fillStyle = colColor;
         rec.fill();
         rec.font = `700 10px ${FONT}`;
         rec.fillStyle = "#ffffff";
@@ -461,13 +619,13 @@ function drawChromaticKalimbaOverlay(
         rec.fill();
       }
       rec.endGroup();
-    });
+    }
   };
 
-  drawRow(lower, false);
-  if (isDoubleLayer) {
-    drawRow(upper, true);
-  }
+  // Draw bottom-to-top so protruding tips of lower bass tines remain directly clickable
+  if (lower.length > 0) drawTier(lower, "lower");
+  drawTier(middle, "middle");
+  if (upper.length > 0) drawTier(upper, "upper");
 }
 
 function drawPonticLyraOverlay(

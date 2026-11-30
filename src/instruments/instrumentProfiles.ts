@@ -19,7 +19,7 @@ export interface InstrumentPlacement {
   tineIndex?: number;
   side?: "left" | "center" | "right";
   rankFromCenter?: number;
-  layer?: "lower" | "upper";
+  layer?: "lower" | "middle" | "upper";
   /** For continuous fretless instruments (Pontic lyra) */
   stringIndex?: number;
   stringName?: string;
@@ -222,46 +222,39 @@ function buildPonticLyraProfile(): PortableInstrumentProfile {
   };
 }
 
-function buildChromaticKalimbaProfile(
+interface KalimbaTineSpec {
+  readonly col: number; // 0..16 left-to-right column (center = 8)
+  readonly midi: number;
+  readonly layer: "lower" | "middle" | "upper";
+}
+
+function buildMultiRowKalimbaProfile(
   id: string,
   name: string,
   shortName: string,
-  lowerDegrees: readonly number[],
-  upperDegrees: readonly number[],
+  tines: readonly KalimbaTineSpec[],
   description: string,
 ): PortableInstrumentProfile {
-  const buildRow = (
-    degrees: readonly number[],
-    layer: "lower" | "upper",
-  ): InstrumentPlacement[] => {
-    const left: { midi: number; rank: number }[] = [];
-    const right: { midi: number; rank: number }[] = [];
-    for (let i = 1; i < degrees.length; i++) {
-      const rank = Math.ceil(i / 2);
-      if (i % 2 === 1) left.unshift({ midi: degrees[i]!, rank });
-      else right.push({ midi: degrees[i]!, rank });
-    }
-    const ordered = [
-      ...left.map((d) => ({ ...d, side: "left" as const })),
-      { midi: degrees[0]!, rank: 0, side: "center" as const },
-      ...right.map((d) => ({ ...d, side: "right" as const })),
-    ];
-    return ordered.map((item, idx) => ({
-      id: `tine-${layer}-${idx + 1}-${item.midi}`,
-      pitchMidi: item.midi,
-      label: `Tine ${idx + 1} (${layer === "upper" ? "Upper" : "Lower"} · ${noteName(item.midi)})`,
-      tineIndex: idx,
-      side: item.side,
-      rankFromCenter: item.rank,
-      layer,
+  const all: InstrumentPlacement[] = tines.map((t) => {
+    const rankFromCenter = Math.abs(t.col - 8);
+    const side: "left" | "center" | "right" = t.col < 8 ? "left" : t.col > 8 ? "right" : "center";
+    const rowLabel = t.layer === "upper" ? "Upper" : t.layer === "lower" ? "Lower bass" : "Main";
+    return {
+      id: `tine-${t.layer}-${t.col + 1}-${t.midi}`,
+      pitchMidi: t.midi,
+      label: `Col ${t.col + 1} (${rowLabel} · ${noteName(t.midi)})`,
+      tineIndex: t.col,
+      side,
+      rankFromCenter,
+      layer: t.layer,
       articulationHint:
-        layer === "upper" ? "Upper chromatic row pluck" : "Lower diatonic row pluck",
-    }));
-  };
-
-  const lower = buildRow(lowerDegrees, "lower");
-  const upper = buildRow(upperDegrees, "upper");
-  const all = [...lower, ...upper];
+        t.layer === "upper"
+          ? "Upper chromatic row pluck"
+          : t.layer === "lower"
+            ? "Lower bass extension row pluck"
+            : "Main diatonic row pluck",
+    };
+  });
   const minMidi = Math.min(...all.map((p) => p.pitchMidi));
   const maxMidi = Math.max(...all.map((p) => p.pitchMidi));
 
@@ -280,25 +273,86 @@ function buildChromaticKalimbaProfile(
   };
 }
 
+// Exact 17-column Seeds kalimba layout (col 0..16, center = 8)
+const SEEDS_MAIN_17: readonly KalimbaTineSpec[] = [
+  { col: 0, midi: 86, layer: "middle" }, // D6
+  { col: 1, midi: 83, layer: "middle" }, // B5
+  { col: 2, midi: 79, layer: "middle" }, // G5
+  { col: 3, midi: 76, layer: "middle" }, // E5
+  { col: 4, midi: 72, layer: "middle" }, // C5
+  { col: 5, midi: 69, layer: "middle" }, // A4
+  { col: 6, midi: 65, layer: "middle" }, // F4
+  { col: 7, midi: 62, layer: "middle" }, // D4
+  { col: 8, midi: 60, layer: "middle" }, // C4
+  { col: 9, midi: 64, layer: "middle" }, // E4
+  { col: 10, midi: 67, layer: "middle" }, // G4
+  { col: 11, midi: 71, layer: "middle" }, // B4
+  { col: 12, midi: 74, layer: "middle" }, // D5
+  { col: 13, midi: 77, layer: "middle" }, // F5
+  { col: 14, midi: 81, layer: "middle" }, // A5
+  { col: 15, midi: 84, layer: "middle" }, // C6
+  { col: 16, midi: 88, layer: "middle" }, // E6
+];
+
+const SEEDS_BASS_4: readonly KalimbaTineSpec[] = [
+  { col: 5, midi: 59, layer: "lower" }, // B3 (7.)
+  { col: 6, midi: 57, layer: "lower" }, // A3 (6.)
+  { col: 7, midi: 55, layer: "lower" }, // G3 (5.)
+  { col: 8, midi: 53, layer: "lower" }, // F3 (4.)
+];
+
+const SEEDS_BASS_EXTRA_3: readonly KalimbaTineSpec[] = [
+  { col: 9, midi: 54, layer: "lower" }, // F#3 (#4.)
+  { col: 10, midi: 56, layer: "lower" }, // G#3 (#5.)
+  { col: 11, midi: 58, layer: "lower" }, // A#3 (#6.)
+];
+
+const SEEDS_UPPER_13: readonly KalimbaTineSpec[] = [
+  { col: 0, midi: 87, layer: "upper" }, // D#6 (#2'')
+  { col: 1, midi: 84, layer: "upper" }, // C6 (1'')
+  { col: 2, midi: 80, layer: "upper" }, // G#5 (#5')
+  { col: 3, midi: 77, layer: "upper" }, // F5 (4')
+  { col: 4, midi: 73, layer: "upper" }, // C#5 (#1')
+  { col: 5, midi: 70, layer: "upper" }, // A#4 (#6)
+  { col: 10, midi: 68, layer: "upper" }, // G#4 (#5)
+  { col: 11, midi: 72, layer: "upper" }, // C5 (1')
+  { col: 12, midi: 75, layer: "upper" }, // D#5 (#2')
+  { col: 13, midi: 78, layer: "upper" }, // F#5 (#4')
+  { col: 14, midi: 82, layer: "upper" }, // A#5 (#6')
+  { col: 15, midi: 85, layer: "upper" }, // C#6 (#1'')
+  { col: 16, midi: 89, layer: "upper" }, // F6 (4'')
+];
+
+const SEEDS_UPPER_EXTRA_4: readonly KalimbaTineSpec[] = [
+  { col: 6, midi: 66, layer: "upper" }, // F#4 (#4)
+  { col: 7, midi: 63, layer: "upper" }, // D#4 (#2)
+  { col: 8, midi: 61, layer: "upper" }, // C#4 (#1)
+  { col: 9, midi: 65, layer: "upper" }, // F4 (4)
+];
+
 export const PORTABLE_INSTRUMENTS: readonly PortableInstrumentProfile[] = [
   buildHarmonicaInstrumentProfile(STANDARD_C12),
   buildHarmonicaInstrumentProfile(STANDARD_C10),
   buildKalimba17Profile(),
-  buildChromaticKalimbaProfile(
+  buildMultiRowKalimbaProfile(
     "kalimba-34c",
     "34-Key Chromatic Kalimba (Double-Layer C)",
     "Kalimba (34-Key)",
-    [60, 62, 64, 65, 67, 69, 71, 72, 74, 76, 77, 79, 81, 83, 84, 86, 88],
-    [61, 63, 66, 68, 70, 73, 75, 78, 80, 82, 85, 87, 57, 58, 59, 89, 90],
-    "Double-layer 34-key chromatic flatboard kalimba (17 lower diatonic + 17 upper chromatic tines).",
+    [...SEEDS_MAIN_17, ...SEEDS_BASS_4, ...SEEDS_UPPER_13],
+    "34-key chromatic flatboard kalimba (17 main + 4 lower bass + 13 upper chromatic tines, F3–F6).",
   ),
-  buildChromaticKalimbaProfile(
+  buildMultiRowKalimbaProfile(
     "kalimba-41c",
-    "41-Key Chromatic Kalimba (Wide Double-Layer C)",
+    "41-Key Chromatic Kalimba (3-Row C)",
     "Kalimba (41-Key)",
-    [53, 55, 57, 59, 60, 62, 64, 65, 67, 69, 71, 72, 74, 76, 77, 79, 81, 83, 84, 86, 88],
-    [54, 56, 58, 61, 63, 66, 68, 70, 73, 75, 78, 80, 82, 85, 87, 89, 90, 91, 92, 93],
-    "Wide 41-key double-layer chromatic flatboard kalimba (F3–A6, 21 lower + 20 upper tines).",
+    [
+      ...SEEDS_MAIN_17,
+      ...SEEDS_BASS_4,
+      ...SEEDS_BASS_EXTRA_3,
+      ...SEEDS_UPPER_13,
+      ...SEEDS_UPPER_EXTRA_4,
+    ],
+    "41-key 3-row chromatic flatboard kalimba (17 upper + 17 main + 7 lower bass tines, full F3–F6 chromatic).",
   ),
   buildKeyboardProfile(
     "melodica-37",

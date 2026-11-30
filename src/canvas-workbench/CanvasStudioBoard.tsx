@@ -11,9 +11,11 @@ import {
 } from "../instruments/instrumentProfiles";
 import {
   SKEUOMORPHIC_ASSETS,
+  computeSkeuomorphicHitZones,
   drawSkeuomorphicInstrumentToCanvasIr,
   getSkeuomorphicAssetSpec,
   resolveInstrumentAssetUrl,
+  type SkeuomorphicHitZone,
 } from "../instruments/skeuomorphicInstrumentCanvas";
 import type { WrittenPitch } from "../music/melody";
 import { noteName } from "../music/pitch";
@@ -240,6 +242,7 @@ export function CanvasStudioBoard({
   const [instOffset, setInstOffset] = useState({ x: 0, y: 0 });
   const [imageLoadTick, setImageLoadTick] = useState(0);
   const skeuoImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const instHitZonesRef = useRef<readonly SkeuomorphicHitZone[]>([]);
 
   // Preload standalone transparent skeuomorphic instrument WebP assets once locally
   useEffect(() => {
@@ -405,21 +408,18 @@ export function CanvasStudioBoard({
             return;
           }
 
-          // Click on an instrument hole/key/tine auditions that pitch
+          // Instrument key/tine/hole/string presses are handled immediately on pointerdown in hooks.grab
           const instId = reversed.find(
             (id) =>
               !id.includes("/") &&
-              (id.startsWith("hole-") ||
+              (id.startsWith("inst-input:") ||
+                id.startsWith("hole-") ||
                 id.startsWith("key-") ||
                 id.startsWith("tine-") ||
                 id.startsWith("lyra-")),
           );
-          if (instId && board) {
-            const meta = board.scene.getGroup(instId)?.meta as Record<string, unknown> | undefined;
-            const midi = typeof meta?.pitchMidi === "number" ? meta.pitchMidi : undefined;
-            if (midi !== undefined) {
-              callbacksRef.current.onAuditionNote(midi);
-            }
+          if (instId) {
+            return;
           }
         },
         grab: (e) => {
@@ -531,7 +531,7 @@ export function CanvasStudioBoard({
             };
           }
 
-          // 2. Drag an engraved Staff note vertically (pitch), horizontally (swap/reorder), or OFF the staff (delete!)
+          // 2. Drag an engraved Staff note vertically (chromatic pitch + automatic ♯/♭), horizontally (swap/reorder), or OFF the staff (delete!)
           const noteGroup = reversedPath.find(
             (id) => id.startsWith("canvas-note:") && !id.includes("/"),
           );
@@ -546,7 +546,7 @@ export function CanvasStudioBoard({
 
             const startX = e.point.x;
             const startY = e.point.y;
-            let lastSteps = 0;
+            let lastSemitones = 0;
             let lastDx = 0;
             let deleteIntent = false;
             let lastReorder: ReorderTarget | null = null;
@@ -566,7 +566,10 @@ export function CanvasStudioBoard({
                   world.x < scx - 18 ||
                   world.x > scx + CARD_WIDTH + 18;
                 const dx = world.x - startX;
-                const steps = ev.kind === "note" ? Math.round((startY - world.y) / 6) : 0;
+                const semitones =
+                  ev.kind === "note" && ev.midi !== undefined
+                    ? Math.round((startY - world.y) / 5)
+                    : 0;
                 const eng = callbacksRef.current.engraved;
                 const reorder =
                   !offStaff && eng && Math.abs(dx) > 14
@@ -582,33 +585,36 @@ export function CanvasStudioBoard({
                     : null;
 
                 if (
-                  steps !== lastSteps ||
+                  semitones !== lastSemitones ||
                   Math.abs(dx - lastDx) >= 2 ||
                   offStaff !== deleteIntent ||
                   reorder?.targetIndex !== lastReorder?.targetIndex
                 ) {
-                  if (
-                    steps !== lastSteps &&
-                    !offStaff &&
-                    ev.kind === "note" &&
-                    ev.midi !== undefined
-                  ) {
-                    const approxMidi = Math.max(
-                      24,
-                      Math.min(108, ev.midi + Math.round(steps * 1.7)),
-                    );
-                    callbacksRef.current.onAuditionNote(approxMidi);
+                  const nextMidi =
+                    ev.kind === "note" && ev.midi !== undefined
+                      ? Math.max(24, Math.min(108, ev.midi + semitones))
+                      : undefined;
+                  const prefer: "sharps" | "flats" = semitones >= 0 ? "sharps" : "flats";
+                  const nextPitch =
+                    nextMidi !== undefined
+                      ? writtenPitchFromMidiAndPolicy(nextMidi, prefer)
+                      : undefined;
+
+                  if (semitones !== lastSemitones && !offStaff && nextMidi !== undefined) {
+                    callbacksRef.current.onAuditionNote(nextMidi);
                   }
-                  lastSteps = steps;
+                  lastSemitones = semitones;
                   lastDx = dx;
                   deleteIntent = offStaff;
                   lastReorder = reorder;
                   const label = reorder
                     ? `Swap → #${reorder.targetIndex + 1}`
-                    : `${steps > 0 ? "+" : ""}${steps} step`;
+                    : nextPitch && nextMidi !== undefined
+                      ? formatWrittenPitch(nextPitch, nextMidi)
+                      : `${semitones > 0 ? "+" : ""}${semitones}`;
                   setDragPreview({
                     eventId: evId,
-                    deltaSteps: steps,
+                    deltaSteps: Math.round(semitones * 0.6),
                     deltaX: Math.abs(dx) > 10 ? dx : 0,
                     deleteIntent: offStaff,
                     previewLabel: label,
@@ -625,17 +631,25 @@ export function CanvasStudioBoard({
                     policy: "close-gap",
                   });
                 } else if (lastReorder) {
+                  const nextMidi =
+                    ev.kind === "note" && ev.midi !== undefined && lastSemitones !== 0
+                      ? Math.max(24, Math.min(108, ev.midi + lastSemitones))
+                      : undefined;
                   callbacksRef.current.onExecuteCommand({
                     type: "reorder-event",
                     eventId: evId,
                     targetIndex: lastReorder.targetIndex,
-                    deltaSteps: ev.kind === "note" && lastSteps !== 0 ? lastSteps : undefined,
+                    midi: nextMidi,
                   });
-                } else if (ev.kind === "note" && lastSteps !== 0) {
+                } else if (ev.kind === "note" && ev.midi !== undefined && lastSemitones !== 0) {
+                  const nextMidi = Math.max(24, Math.min(108, ev.midi + lastSemitones));
+                  const prefer: "sharps" | "flats" = lastSemitones >= 0 ? "sharps" : "flats";
+                  const nextPitch = writtenPitchFromMidiAndPolicy(nextMidi, prefer);
                   callbacksRef.current.onExecuteCommand({
-                    type: "move-pitch-diatonically",
+                    type: "set-pitch",
                     eventId: evId,
-                    deltaSteps: lastSteps,
+                    midi: nextMidi,
+                    writtenPitch: nextPitch,
                   });
                 }
               },
@@ -787,23 +801,18 @@ export function CanvasStudioBoard({
             return { drag: () => {}, end: () => {} };
           }
 
-          // 6. Click on an interactive hole / key / tine on the Instrument card to audition it
+          // 6. Pressing an interactive hole / key / tine / string is handled on pointerdown via instHitZonesRef
           const instGroup = reversedPath.find(
             (id) =>
               !id.includes("/") &&
-              (id.startsWith("hole-") ||
+              (id.startsWith("inst-input:") ||
+                id.startsWith("hole-") ||
                 id.startsWith("key-") ||
                 id.startsWith("tine-") ||
                 id.startsWith("lyra-")),
           );
-          if (instGroup && board) {
-            const meta = board.scene.getGroup(instGroup)?.meta as
-              Record<string, unknown> | undefined;
-            const midi = typeof meta?.pitchMidi === "number" ? meta.pitchMidi : undefined;
-            if (midi !== undefined) {
-              callbacksRef.current.onAuditionNote(midi);
-            }
-            return { drag: () => {}, end: () => {} };
+          if (instGroup) {
+            return null;
           }
 
           // 7. Freely move the standalone Instrument object anywhere on the canvas
@@ -1239,13 +1248,6 @@ export function CanvasStudioBoard({
       }
     }
 
-    for (const prevId of mountedDynamicIdsRef.current) {
-      if (!nextDynamicIds.has(prevId)) {
-        board.scene.remove(prevId);
-      }
-    }
-    mountedDynamicIdsRef.current = nextDynamicIds;
-
     // 5. Live Playhead + Palette Drag Insertion Ghost (non-hitting, drawn above notes)
     board.drawGroup(
       "score-playhead",
@@ -1424,6 +1426,40 @@ export function CanvasStudioBoard({
       },
     );
 
+    // 7. Top-level interactive hit-zones for pressing keys/tines/holes/strings directly on the instrument to input notes
+    if (skeuoSpec && skeuoImage) {
+      const drawX = instBaseX + (CARD_WIDTH - skeuoSpec.width) / 2;
+      const drawY = instBaseY + 28;
+      const zones = computeSkeuomorphicHitZones(activeInstrument, skeuoSpec, drawX, drawY);
+      instHitZonesRef.current = zones;
+      for (const zone of zones) {
+        const zid = `inst-input:${zone.id}`;
+        nextDynamicIds.add(zid);
+        board.drawGroup(
+          zid,
+          (rec) => {
+            rec.fillStyle = "rgba(0, 0, 0, 0.001)";
+            rec.fillRect(zone.x, zone.y, zone.w, zone.h);
+          },
+          {
+            role: "button",
+            label: `Input ${zone.label}`,
+            pitchMidi: zone.pitchMidi,
+            snap: false,
+          },
+        );
+      }
+    } else {
+      instHitZonesRef.current = [];
+    }
+
+    for (const prevId of mountedDynamicIdsRef.current) {
+      if (!nextDynamicIds.has(prevId)) {
+        board.scene.remove(prevId);
+      }
+    }
+    mountedDynamicIdsRef.current = nextDynamicIds;
+
     if (board.selected.length > 0) {
       syncingBoardSelectionRef.current = true;
       board.select([]);
@@ -1500,8 +1536,50 @@ export function CanvasStudioBoard({
       ? (selectedEvent.writtenPitch?.accidental ?? "natural")
       : "natural";
 
+  const handleStagePointerDownCapture = (ev: React.PointerEvent<HTMLDivElement>) => {
+    if (ev.button !== 0 || !board) return;
+    const target = ev.target as HTMLElement | null;
+    if (!target || target.closest(".canvas-floating-edit-pill")) return;
+    const canvas = ev.currentTarget.querySelector("canvas");
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const world = board.viewport.toWorld({
+      x: ev.clientX - rect.left,
+      y: ev.clientY - rect.top,
+    });
+    const zones = instHitZonesRef.current;
+    // Reverse order so black melodica keys & upper kalimba tines take priority over white keys & lower rows
+    for (let i = zones.length - 1; i >= 0; i--) {
+      const z = zones[i]!;
+      if (world.x >= z.x && world.x <= z.x + z.w && world.y >= z.y && world.y <= z.y + z.h) {
+        ev.stopPropagation();
+        const isHarmonicaHole = z.id.startsWith("hole-");
+        const midi = isHarmonicaHole && trayAccidental === "sharp" ? z.pitchMidi + 1 : z.pitchMidi;
+        const writtenPitch = writtenPitchFromMidiAndPolicy(
+          midi,
+          trayAccidental === "flat" ? "flats" : "sharps",
+        );
+        onAuditionNote(midi);
+        onExecuteCommand({
+          type: "insert-event",
+          targetEventId: selectedEvent?.id,
+          placement: "after",
+          kind: "note",
+          durationTick: selectedEvent?.durationTick ?? 960,
+          midi,
+          writtenPitch,
+        });
+        return;
+      }
+    }
+  };
+
   return (
-    <div className="canvas-studio-stage-shell" data-testid="canvas-studio-shell">
+    <div
+      className="canvas-studio-stage-shell"
+      data-testid="canvas-studio-shell"
+      onPointerDownCapture={handleStagePointerDownCapture}
+    >
       <BoardStage refs={refs} className="canvas-studio-board-stage" />
 
       {/* Contextual Floating Edit Pill (bottom-center) — only what you need to edit the selected note/part */}
