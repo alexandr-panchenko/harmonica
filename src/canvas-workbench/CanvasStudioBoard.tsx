@@ -9,6 +9,12 @@ import {
   getPrimaryInstrumentPlacement,
   type PortableInstrumentId,
 } from "../instruments/instrumentProfiles";
+import {
+  SKEUOMORPHIC_ASSETS,
+  drawSkeuomorphicInstrumentToCanvasIr,
+  getSkeuomorphicAssetSpec,
+  resolveInstrumentAssetUrl,
+} from "../instruments/skeuomorphicInstrumentCanvas";
 import { noteName } from "../music/pitch";
 import { formatWrittenPitch } from "../score-editor/EditableArrangement";
 import {
@@ -201,8 +207,38 @@ export function CanvasStudioBoard({
     }
   }, [arrangement]);
 
-  const scoreX = CARD_X + 14;
-  const scoreY = SCORE_CARD_Y + TITLE_BAR_H + 10;
+  const [trayOffset, setTrayOffset] = useState({ x: 0, y: 0 });
+  const [scoreOffset, setScoreOffset] = useState({ x: 0, y: 0 });
+  const [instOffset, setInstOffset] = useState({ x: 0, y: 0 });
+  const [imageLoadTick, setImageLoadTick] = useState(0);
+  const skeuoImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
+
+  // Preload standalone transparent skeuomorphic instrument WebP assets once locally
+  useEffect(() => {
+    if (typeof Image === "undefined") return;
+    let cancelled = false;
+    for (const spec of Object.values(SKEUOMORPHIC_ASSETS)) {
+      if (skeuoImagesRef.current.has(spec.assetKey)) continue;
+      const img = new Image();
+      img.decoding = "async";
+      img.onload = () => {
+        if (cancelled) return;
+        skeuoImagesRef.current.set(spec.assetKey, img);
+        skeuoImagesRef.current.set(img.src, img);
+        skeuoImagesRef.current.set(resolveInstrumentAssetUrl(spec.relativePath), img);
+        setImageLoadTick((t) => t + 1);
+      };
+      img.src = resolveInstrumentAssetUrl(spec.relativePath);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const scoreCardX = CARD_X + scoreOffset.x;
+  const scoreCardY = SCORE_CARD_Y + scoreOffset.y;
+  const scoreX = scoreCardX + 14;
+  const scoreY = scoreCardY + TITLE_BAR_H + 10;
   const scoreContentH =
     viewMode === "piano-roll"
       ? PIANO_ROLL_CONTENT_H
@@ -214,12 +250,12 @@ export function CanvasStudioBoard({
   const pianoRollLayout: PianoRollLayout = useMemo(
     () =>
       computePianoRollLayout(arrangement, {
-        x: CARD_X + 12,
-        y: SCORE_CARD_Y + TITLE_BAR_H + 10,
+        x: scoreCardX + 12,
+        y: scoreCardY + TITLE_BAR_H + 10,
         width: CARD_WIDTH - 24,
         height: PIANO_ROLL_CONTENT_H - 20,
       }),
-    [arrangement],
+    [arrangement, scoreCardX, scoreCardY],
   );
 
   const callbacksRef = useRef({
@@ -228,7 +264,14 @@ export function CanvasStudioBoard({
     engraved,
     pianoRollLayout,
     selectedEvent,
+    scoreCardX,
+    scoreCardY,
     scoreCardH,
+    scoreX,
+    scoreY,
+    trayOffset,
+    scoreOffset,
+    instOffset,
     onSelectEvent,
     onExecuteCommand,
     onAuditionNote,
@@ -239,7 +282,14 @@ export function CanvasStudioBoard({
     engraved,
     pianoRollLayout,
     selectedEvent,
+    scoreCardX,
+    scoreCardY,
     scoreCardH,
+    scoreX,
+    scoreY,
+    trayOffset,
+    scoreOffset,
+    instOffset,
     onSelectEvent,
     onExecuteCommand,
     onAuditionNote,
@@ -258,7 +308,10 @@ export function CanvasStudioBoard({
         accent: dark ? "#8ec0ff" : "#1b5293",
         hover: "#f59e0b",
       }),
-      renderer: () => ({ background: dark ? "#161817" : "#f3f1ec" }),
+      renderer: () => ({
+        background: dark ? "#161817" : "#f3f1ec",
+        images: (src: string) => skeuoImagesRef.current.get(src),
+      }),
       snap: () => snapSettings(snapRef.current),
       hooks: {
         selected: (ids) => {
@@ -354,7 +407,13 @@ export function CanvasStudioBoard({
               } else {
                 lastPrTarget = null;
                 lastStaffSlot = eng
-                  ? staffPointToMidiAndSlot(eng, scoreX, scoreY, world.x, world.y)
+                  ? staffPointToMidiAndSlot(
+                      eng,
+                      callbacksRef.current.scoreX,
+                      callbacksRef.current.scoreY,
+                      world.x,
+                      world.y,
+                    )
                   : null;
                 if (!isRest && lastStaffSlot && lastStaffSlot.midi !== lastAuditionedMidi) {
                   lastAuditionedMidi = lastStaffSlot.midi;
@@ -421,12 +480,19 @@ export function CanvasStudioBoard({
             let lastReorder: ReorderTarget | null = null;
             return {
               drag: (world) => {
-                const cardBottom = SCORE_CARD_Y + callbacksRef.current.scoreCardH;
+                const {
+                  scoreCardX: scx,
+                  scoreCardY: scy,
+                  scoreCardH: sch,
+                  scoreX: sx,
+                  scoreY: sy,
+                } = callbacksRef.current;
+                const cardBottom = scy + sch;
                 const offStaff =
-                  world.y < SCORE_CARD_Y + TITLE_BAR_H - 12 ||
+                  world.y < scy + TITLE_BAR_H - 12 ||
                   world.y > cardBottom + 8 ||
-                  world.x < CARD_X - 18 ||
-                  world.x > CARD_X + CARD_WIDTH + 18;
+                  world.x < scx - 18 ||
+                  world.x > scx + CARD_WIDTH + 18;
                 const dx = world.x - startX;
                 const steps = ev.kind === "note" ? Math.round((startY - world.y) / 6) : 0;
                 const eng = callbacksRef.current.engraved;
@@ -436,8 +502,8 @@ export function CanvasStudioBoard({
                         eng,
                         callbacksRef.current.arrangement.events,
                         evId,
-                        scoreX,
-                        scoreY,
+                        sx,
+                        sy,
                         world.x,
                         world.y,
                       )
@@ -668,6 +734,61 @@ export function CanvasStudioBoard({
             return { drag: () => {}, end: () => {} };
           }
 
+          // 7. Freely move the standalone Instrument object anywhere on the canvas
+          const instMoveHandle = reversedPath.find(
+            (id) =>
+              !id.includes("/") &&
+              (id.startsWith("inst-drag-handle:") ||
+                id.startsWith("inst-body:") ||
+                id === "card-instrument"),
+          );
+          if (instMoveHandle) {
+            const startX = e.point.x;
+            const startY = e.point.y;
+            const base = { ...callbacksRef.current.instOffset };
+            return {
+              drag: (world) => {
+                setInstOffset({
+                  x: Math.round(base.x + (world.x - startX)),
+                  y: Math.round(base.y + (world.y - startY)),
+                });
+              },
+              end: () => {},
+            };
+          }
+
+          // 8. Freely move the Score Card (and all its notes/playhead) by dragging its header
+          if (reversedPath.includes("score-drag-handle")) {
+            const startX = e.point.x;
+            const startY = e.point.y;
+            const base = { ...callbacksRef.current.scoreOffset };
+            return {
+              drag: (world) => {
+                setScoreOffset({
+                  x: Math.round(base.x + (world.x - startX)),
+                  y: Math.round(base.y + (world.y - startY)),
+                });
+              },
+              end: () => {},
+            };
+          }
+
+          // 9. Freely move the Visual Note Tray anywhere on the canvas
+          if (reversedPath.includes("note-tray-handle")) {
+            const startX = e.point.x;
+            const startY = e.point.y;
+            const base = { ...callbacksRef.current.trayOffset };
+            return {
+              drag: (world) => {
+                setTrayOffset({
+                  x: Math.round(base.x + (world.x - startX)),
+                  y: Math.round(base.y + (world.y - startY)),
+                });
+              },
+              end: () => {},
+            };
+          }
+
           return null;
         },
       },
@@ -685,6 +806,9 @@ export function CanvasStudioBoard({
       const detail = (event as CustomEvent<{ action: string }>).detail;
       if (!detail) return;
       if (detail.action === "fit") {
+        setTrayOffset({ x: 0, y: 0 });
+        setScoreOffset({ x: 0, y: 0 });
+        setInstOffset({ x: 0, y: 0 });
         board.viewport.set({ zoom: 1, x: 24, y: 8 });
       } else if (detail.action === "zoom-in") {
         board.viewport.zoomAt(1.18, { x: 520, y: 260 });
@@ -744,12 +868,15 @@ export function CanvasStudioBoard({
           ? "Staff + MIDI overlay · Drag notes up/down (pitch), left/right (swap), or off staff (delete)"
           : "Drag notes up/down (pitch), left/right (swap), or off staff (delete)";
 
-    // 2. Visual Note Tray directly above the score (see real drawn notes and drag them onto the score!)
+    const trayX = CARD_X + trayOffset.x;
+    const trayY = NOTE_TRAY_Y + trayOffset.y;
+
+    // 2. Visual Note Tray directly above the score (freely movable + drag any drawn note onto the score!)
     board.drawGroup(
       "note-tray-chrome",
       (rec) => {
         rec.beginPath();
-        rec.roundRect(CARD_X, NOTE_TRAY_Y, CARD_WIDTH, NOTE_TRAY_H, 12);
+        rec.roundRect(trayX, trayY, CARD_WIDTH, NOTE_TRAY_H, 12);
         rec.fillStyle = headerBg;
         rec.fill();
         rec.strokeStyle = borderCol;
@@ -758,13 +885,13 @@ export function CanvasStudioBoard({
 
         rec.font = `700 12px ${FONT}`;
         rec.fillStyle = textCol;
-        rec.fillText("Drag onto score", CARD_X + 16, NOTE_TRAY_Y + 24);
+        rec.fillText("⠿  Drag onto score", trayX + 16, trayY + 24);
         rec.font = `500 11px ${FONT}`;
         rec.fillStyle = mutedCol;
         rec.fillText(
           "Grab any note or rest and drop it onto the staff or piano roll",
-          CARD_X + 16,
-          NOTE_TRAY_Y + 41,
+          trayX + 16,
+          trayY + 41,
         );
       },
       { hit: false, snap: false, role: "presentation", label: "Visual Note Tray" },
@@ -775,11 +902,11 @@ export function CanvasStudioBoard({
       "card-score-chrome",
       (rec) => {
         drawCardShell(rec, {
-          x: CARD_X,
-          y: SCORE_CARD_Y,
+          x: scoreCardX,
+          y: scoreCardY,
           w: CARD_WIDTH,
           h: scoreCardH,
-          title: `${arrangement.title} · ${arrangement.meter.numerator}/${arrangement.meter.denominator} · ${arrangement.tempoQpm} BPM`,
+          title: `⠿  ${arrangement.title} · ${arrangement.meter.numerator}/${arrangement.meter.denominator} · ${arrangement.tempoQpm} BPM`,
           subtitle: modeHint,
           cardBg,
           headerBg,
@@ -814,15 +941,35 @@ export function CanvasStudioBoard({
       { hit: false, snap: false, role: "presentation", label: "Score Staff Chrome" },
     );
 
-    // 4. Individual draggable musical note & rest tokens sitting on the Note Tray above the score
+    // 4. Movable drag handles for Note Tray & Score Card header + Draggable note tokens on the Note Tray
     const nextDynamicIds = new Set<string>();
     const tokenW = 58;
     const tokenH = 44;
     const tokenGap = 10;
-    const trayRight = CARD_X + CARD_WIDTH - 14;
+    const trayRight = trayX + CARD_WIDTH - 14;
     const trayStartX =
       trayRight - (TRAY_NOTES.length * tokenW + (TRAY_NOTES.length - 1) * tokenGap);
-    const tokenY = NOTE_TRAY_Y + (NOTE_TRAY_H - tokenH) / 2;
+    const tokenY = trayY + (NOTE_TRAY_H - tokenH) / 2;
+
+    nextDynamicIds.add("note-tray-handle");
+    board.drawGroup(
+      "note-tray-handle",
+      (rec) => {
+        rec.fillStyle = "rgba(0, 0, 0, 0.001)";
+        rec.fillRect(trayX, trayY, Math.max(120, trayStartX - trayX - 8), NOTE_TRAY_H);
+      },
+      { role: "button", label: "Move Visual Note Tray on canvas", snap: false },
+    );
+
+    nextDynamicIds.add("score-drag-handle");
+    board.drawGroup(
+      "score-drag-handle",
+      (rec) => {
+        rec.fillStyle = "rgba(0, 0, 0, 0.001)";
+        rec.fillRect(scoreCardX, scoreCardY, CARD_WIDTH, TITLE_BAR_H);
+      },
+      { role: "button", label: "Move Score Card on canvas", snap: false },
+    );
 
     TRAY_NOTES.forEach((token, idx) => {
       nextDynamicIds.add(token.id);
@@ -1092,7 +1239,7 @@ export function CanvasStudioBoard({
       { hit: false, snap: false, role: "presentation" },
     );
 
-    // 6. Instrument Card — Live animated physical instrument directly under the Score
+    // 6. Standalone Movable Physical Instrument (Skeuomorphic studio asset when available, vector fallback otherwise)
     const liveStatusText =
       visualizedMidi !== undefined
         ? `${isPlaying ? "Playing" : "Selected"} ${noteName(visualizedMidi)}${primaryPlacement ? ` · ${primaryPlacement.label}` : " · Out of range"}`
@@ -1104,33 +1251,54 @@ export function CanvasStudioBoard({
         : []
       : [...webMidi.activeMidis];
 
+    const skeuoSpec = getSkeuomorphicAssetSpec(activeInstrument.id);
+    const skeuoImage = skeuoSpec ? skeuoImagesRef.current.get(skeuoSpec.assetKey) : undefined;
+    const instBaseX = CARD_X + instOffset.x;
+    const instBaseY = instCardY + instOffset.y;
+
     board.drawGroup(
       "card-instrument",
       (rec) => {
-        drawCardShell(rec, {
-          x: CARD_X,
-          y: instCardY,
-          w: CARD_WIDTH,
-          h: INST_CARD_H,
-          title: activeInstrument.name,
-          subtitle: liveStatusText,
-          cardBg,
-          headerBg,
-          borderCol,
-          textCol,
-          mutedCol,
-        });
+        if (skeuoSpec && skeuoImage) {
+          const drawX = instBaseX + (CARD_WIDTH - skeuoSpec.width) / 2;
+          const drawY = instBaseY + 28;
+          drawSkeuomorphicInstrumentToCanvasIr(rec, {
+            profile: activeInstrument,
+            spec: skeuoSpec,
+            image: skeuoImage,
+            x: drawX,
+            y: drawY,
+            targetMidi: visualizedMidi,
+            detectedMidis: detectedForInstrument,
+            isPlaying,
+            dark,
+          });
+        } else {
+          drawCardShell(rec, {
+            x: instBaseX,
+            y: instBaseY,
+            w: CARD_WIDTH,
+            h: INST_CARD_H,
+            title: `⠿  ${activeInstrument.name}`,
+            subtitle: liveStatusText,
+            cardBg,
+            headerBg,
+            borderCol,
+            textCol,
+            mutedCol,
+          });
 
-        drawPortableInstrumentToCanvasIr(rec, {
-          profile: activeInstrument,
-          x: CARD_X + 12,
-          y: instCardY + TITLE_BAR_H + 8,
-          width: CARD_WIDTH - 24,
-          height: INST_CARD_H - TITLE_BAR_H - 14,
-          targetMidi: visualizedMidi,
-          detectedMidis: detectedForInstrument,
-          dark,
-        });
+          drawPortableInstrumentToCanvasIr(rec, {
+            profile: activeInstrument,
+            x: instBaseX + 12,
+            y: instBaseY + TITLE_BAR_H + 8,
+            width: CARD_WIDTH - 24,
+            height: INST_CARD_H - TITLE_BAR_H - 14,
+            targetMidi: visualizedMidi,
+            detectedMidis: detectedForInstrument,
+            dark,
+          });
+        }
       },
       {
         role: "region",
@@ -1153,9 +1321,14 @@ export function CanvasStudioBoard({
     viewMode,
     engraved,
     pianoRollLayout,
+    scoreCardX,
+    scoreCardY,
     scoreCardH,
     scoreX,
     scoreY,
+    trayOffset,
+    instOffset,
+    imageLoadTick,
     selectedEventIds,
     outOfRangeEventIds,
     playheadBeat,

@@ -1,0 +1,520 @@
+import type { RecordingContext } from "canvas-ir";
+import { noteName } from "../music/pitch";
+import {
+  getPrimaryInstrumentPlacement,
+  type InstrumentPlacement,
+  type PortableInstrumentProfile,
+} from "./instrumentProfiles";
+
+const FONT = "Inter, ui-sans-serif, system-ui, -apple-system, sans-serif";
+
+export interface SkeuomorphicAssetSpec {
+  readonly instrumentId: string;
+  readonly assetKey: string;
+  readonly relativePath: string;
+  readonly width: number;
+  readonly height: number;
+}
+
+export const SKEUOMORPHIC_ASSETS: Readonly<Record<string, SkeuomorphicAssetSpec>> = {
+  "harmonica-c12": {
+    instrumentId: "harmonica-c12",
+    assetKey: "skeuo:harmonica-c12",
+    relativePath: "assets/instruments/harmonica-12h.webp",
+    width: 680,
+    height: 192,
+  },
+  "melodica-37": {
+    instrumentId: "melodica-37",
+    assetKey: "skeuo:melodica-37",
+    relativePath: "assets/instruments/melodica-37.webp",
+    width: 720,
+    height: 186,
+  },
+  "kalimba-34c": {
+    instrumentId: "kalimba-34c",
+    assetKey: "skeuo:kalimba-34c",
+    relativePath: "assets/instruments/kalimba-34.webp",
+    width: 240,
+    height: 346,
+  },
+  "kalimba-41c": {
+    instrumentId: "kalimba-41c",
+    assetKey: "skeuo:kalimba-41c",
+    relativePath: "assets/instruments/kalimba-41.webp",
+    width: 380,
+    height: 290,
+  },
+  "pontic-lyra": {
+    instrumentId: "pontic-lyra",
+    assetKey: "skeuo:pontic-lyra",
+    relativePath: "assets/instruments/pontic-lyra.webp",
+    width: 112,
+    height: 360,
+  },
+};
+
+export function getSkeuomorphicAssetSpec(instrumentId: string): SkeuomorphicAssetSpec | null {
+  return SKEUOMORPHIC_ASSETS[instrumentId] ?? null;
+}
+
+export function resolveInstrumentAssetUrl(relativePath: string): string {
+  const base =
+    typeof import.meta !== "undefined" && typeof import.meta.env?.BASE_URL === "string"
+      ? import.meta.env.BASE_URL
+      : "/";
+  const normalizedBase = base.endsWith("/") ? base : `${base}/`;
+  return `${normalizedBase}${relativePath.replace(/^\/+/, "")}`;
+}
+
+export interface DrawSkeuomorphicInstrumentOptions {
+  readonly profile: PortableInstrumentProfile;
+  readonly spec: SkeuomorphicAssetSpec;
+  readonly image: HTMLImageElement;
+  readonly x: number;
+  readonly y: number;
+  readonly targetMidi?: number;
+  readonly detectedMidis: readonly number[];
+  readonly isPlaying: boolean;
+  readonly dark: boolean;
+}
+
+/**
+ * Draws a standalone skeuomorphic studio instrument directly onto the CanvasIR board
+ * (no boxy card frame — just the real instrument floating naturally on the canvas)
+ * with interactive CanvasIR hit-zones and live playing/selected glow animations mapped
+ * directly onto the real holes, tines, keys, or strings.
+ */
+export function drawSkeuomorphicInstrumentToCanvasIr(
+  rec: RecordingContext,
+  opts: DrawSkeuomorphicInstrumentOptions,
+): void {
+  const { profile, spec, image, x, y, targetMidi, detectedMidis, isPlaying, dark } = opts;
+  const w = spec.width;
+  const h = spec.height;
+
+  const activeMidis = new Set<number>(detectedMidis);
+  const primaryPlacement =
+    targetMidi !== undefined ? getPrimaryInstrumentPlacement(profile, targetMidi) : null;
+
+  const accentCol = dark ? "#8ec0ff" : "#1b5293";
+  const playingCol = dark ? "#4ade80" : "#15803d";
+  const drawCol = dark ? "#fbbf24" : "#d97706";
+  const mutedCol = dark ? "#a6aaa3" : "#5e6560";
+  const textCol = dark ? "#f4f2ec" : "#1f2421";
+
+  // Subtle floating drag-handle / status pill right above the instrument
+  const statusText =
+    targetMidi !== undefined
+      ? `${profile.shortName} · ${isPlaying ? "Playing" : "Selected"} ${noteName(targetMidi)}${primaryPlacement ? ` · ${primaryPlacement.label}` : " · Out of range"}`
+      : `${profile.shortName} · Drag to move anywhere on canvas`;
+
+  rec.beginGroup({
+    id: `inst-drag-handle:${profile.id}`,
+    meta: { role: "button", label: `Move ${profile.name} on canvas`, snap: false },
+  });
+  const pillW = Math.min(w + 80, Math.max(240, statusText.length * 6.4 + 28));
+  const pillX = x + (w - pillW) / 2;
+  const pillY = y - 28;
+  rec.beginPath();
+  rec.roundRect(pillX, pillY, pillW, 22, 11);
+  rec.fillStyle = dark ? "rgba(32, 35, 33, 0.88)" : "rgba(255, 255, 255, 0.9)";
+  rec.fill();
+  rec.strokeStyle = dark ? "#3f4540" : "#d5d2c8";
+  rec.lineWidth = 1;
+  rec.stroke();
+
+  rec.font = `600 11px ${FONT}`;
+  rec.fillStyle = targetMidi !== undefined ? textCol : mutedCol;
+  rec.textAlign = "center";
+  rec.fillText(`⠿  ${statusText}`, pillX + pillW / 2, pillY + 15);
+  rec.textAlign = "start";
+  rec.endGroup();
+
+  // Draw the real studio-lit transparent instrument image
+  rec.beginGroup({
+    id: `inst-body:${profile.id}`,
+    meta: { role: "img", label: profile.name, snap: false },
+  });
+  rec.drawImage(image, x, y, w, h);
+  rec.endGroup();
+
+  // Layer interactive CanvasIR hit-zones & live animations onto the real instrument parts
+  if (profile.family === "harmonica") {
+    drawHarmonica12Overlay(rec, profile, {
+      x,
+      y,
+      w,
+      h,
+      primaryPlacement,
+      activeMidis,
+      isPlaying,
+      accentCol,
+      playingCol,
+      drawCol,
+    });
+  } else if (profile.family === "melodica") {
+    drawMelodica37Overlay(rec, profile, {
+      x,
+      y,
+      w,
+      h,
+      targetMidi,
+      activeMidis,
+      isPlaying,
+      accentCol,
+      playingCol,
+    });
+  } else if (profile.family === "kalimba") {
+    drawChromaticKalimbaOverlay(rec, profile, {
+      x,
+      y,
+      w,
+      h,
+      primaryPlacement,
+      activeMidis,
+      isPlaying,
+      accentCol,
+      playingCol,
+    });
+  } else if (profile.family === "pontic-lyra") {
+    drawPonticLyraOverlay(rec, profile, {
+      x,
+      y,
+      w,
+      h,
+      primaryPlacement,
+      isPlaying,
+      accentCol,
+      playingCol,
+    });
+  }
+}
+
+function drawHarmonica12Overlay(
+  rec: RecordingContext,
+  profile: PortableInstrumentProfile,
+  opts: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    primaryPlacement: InstrumentPlacement | null;
+    activeMidis: ReadonlySet<number>;
+    isPlaying: boolean;
+    accentCol: string;
+    playingCol: string;
+    drawCol: string;
+  },
+): void {
+  const { x, y, w, h, primaryPlacement, activeMidis, isPlaying, accentCol, playingCol, drawCol } =
+    opts;
+  // Calibrated directly to harmonica-12h.webp's 12 rectangular mouthpiece holes
+  const holesStartX = x + w * 0.104;
+  const holesSpanW = w * 0.728;
+  const holeSlotW = holesSpanW / 12;
+  const holeY = y + h * 0.605;
+  const holeH = h * 0.195;
+
+  const all = profile.allPlacements();
+  for (let hole = 1; hole <= 12; hole++) {
+    const blowOut = all.find((p) => p.hole === hole && p.breath === "blow" && p.slide !== "in");
+    const holeMidis = all.filter((p) => p.hole === hole).map((p) => p.pitchMidi);
+    const isTarget = primaryPlacement?.hole === hole;
+    const isDetected = holeMidis.some((m) => activeMidis.has(m));
+    const isActive = isTarget || isDetected;
+    const isDraw = isTarget && primaryPlacement?.breath === "draw";
+    const hx = holesStartX + (hole - 1) * holeSlotW + 2;
+    const hw = holeSlotW - 4;
+
+    rec.beginGroup({
+      id: `hole-${hole}`,
+      meta: {
+        role: "button",
+        label: `Harmonica hole ${hole}`,
+        pitchMidi: blowOut?.pitchMidi ?? 60,
+        snap: false,
+      },
+    });
+    rec.beginPath();
+    rec.roundRect(hx, holeY, hw, holeH, 5);
+    if (isActive) {
+      const col = isPlaying ? playingCol : isDraw ? drawCol : accentCol;
+      rec.fillStyle = isPlaying
+        ? "rgba(74, 222, 128, 0.52)"
+        : isDraw
+          ? "rgba(251, 191, 36, 0.5)"
+          : "rgba(56, 189, 248, 0.48)";
+      rec.fill();
+      rec.strokeStyle = col;
+      rec.lineWidth = 2.4;
+      rec.stroke();
+
+      // Crisp blow/draw arrow + pitch pill directly below the glowing hole
+      const arrow = isDraw ? "↓" : "↑";
+      const badgeText = `${arrow} ${noteName(primaryPlacement?.pitchMidi ?? blowOut?.pitchMidi ?? 60)}`;
+      const bw = 48;
+      const bx = hx + hw / 2 - bw / 2;
+      const by = holeY + holeH + 6;
+      rec.beginPath();
+      rec.roundRect(bx, by, bw, 18, 9);
+      rec.fillStyle = col;
+      rec.fill();
+      rec.font = `700 10px ${FONT}`;
+      rec.fillStyle = "#ffffff";
+      rec.textAlign = "center";
+      rec.fillText(badgeText, bx + bw / 2, by + 12.5);
+      rec.textAlign = "start";
+    } else {
+      rec.fillStyle = "rgba(255, 255, 255, 0.001)";
+      rec.fill();
+    }
+    rec.endGroup();
+  }
+
+  // Animated slide button glow when slide is pressed IN (chromatic sharp/flat)
+  const slideIn = primaryPlacement?.slide === "in";
+  if (slideIn) {
+    const sx = x + w * 0.905;
+    const sy = y + h * 0.56;
+    const sw = w * 0.088;
+    const sh = h * 0.26;
+    rec.beginPath();
+    rec.roundRect(sx, sy, sw, sh, 8);
+    rec.fillStyle = "rgba(251, 191, 36, 0.38)";
+    rec.fill();
+    rec.strokeStyle = drawCol;
+    rec.lineWidth = 2.4;
+    rec.stroke();
+
+    rec.font = `700 10px ${FONT}`;
+    rec.fillStyle = drawCol;
+    rec.textAlign = "center";
+    rec.fillText("SLIDE IN", sx + sw / 2, sy - 6);
+    rec.textAlign = "start";
+  }
+}
+
+function drawMelodica37Overlay(
+  rec: RecordingContext,
+  profile: PortableInstrumentProfile,
+  opts: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    targetMidi?: number;
+    activeMidis: ReadonlySet<number>;
+    isPlaying: boolean;
+    accentCol: string;
+    playingCol: string;
+  },
+): void {
+  const { x, y, w, h, targetMidi, activeMidis, isPlaying, accentCol, playingCol } = opts;
+  const keysX = x + w * 0.123;
+  const keysW = w * 0.798;
+  const keysY = y + h * 0.15;
+  const whiteH = h * 0.7;
+  const blackH = whiteH * 0.62;
+
+  const all = profile.allPlacements();
+  const whiteKeys = all.filter((k) => !k.isBlackKey);
+  const whiteW = keysW / Math.max(1, whiteKeys.length);
+
+  // White key hitboxes + depressed key glow
+  whiteKeys.forEach((k, idx) => {
+    const kx = keysX + idx * whiteW;
+    const isActive = k.pitchMidi === targetMidi || activeMidis.has(k.pitchMidi);
+    rec.beginGroup({
+      id: `key-${k.pitchMidi}`,
+      meta: { role: "button", label: k.label, pitchMidi: k.pitchMidi, snap: false },
+    });
+    rec.beginPath();
+    rec.roundRect(kx + 1, keysY + 1, whiteW - 2, whiteH - 2, 3);
+    if (isActive) {
+      rec.fillStyle = isPlaying ? "rgba(74, 222, 128, 0.45)" : "rgba(56, 189, 248, 0.38)";
+      rec.fill();
+      rec.strokeStyle = isPlaying ? playingCol : accentCol;
+      rec.lineWidth = 2;
+      rec.stroke();
+    } else {
+      rec.fillStyle = "rgba(0, 0, 0, 0.001)";
+      rec.fill();
+    }
+    rec.endGroup();
+  });
+
+  // Black key hitboxes + depressed key glow
+  let whiteIdx = 0;
+  for (const k of all) {
+    if (!k.isBlackKey) {
+      whiteIdx++;
+      continue;
+    }
+    const bw = whiteW * 0.62;
+    const bx = keysX + whiteIdx * whiteW - bw / 2;
+    const isActive = k.pitchMidi === targetMidi || activeMidis.has(k.pitchMidi);
+    rec.beginGroup({
+      id: `key-${k.pitchMidi}`,
+      meta: { role: "button", label: k.label, pitchMidi: k.pitchMidi, snap: false },
+    });
+    rec.beginPath();
+    rec.roundRect(bx, keysY + 1, bw, blackH, 3);
+    if (isActive) {
+      rec.fillStyle = isPlaying ? "rgba(74, 222, 128, 0.68)" : "rgba(56, 189, 248, 0.62)";
+      rec.fill();
+      rec.strokeStyle = "#ffffff";
+      rec.lineWidth = 1.6;
+      rec.stroke();
+    } else {
+      rec.fillStyle = "rgba(0, 0, 0, 0.001)";
+      rec.fill();
+    }
+    rec.endGroup();
+  }
+}
+
+function drawChromaticKalimbaOverlay(
+  rec: RecordingContext,
+  profile: PortableInstrumentProfile,
+  opts: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    primaryPlacement: InstrumentPlacement | null;
+    activeMidis: ReadonlySet<number>;
+    isPlaying: boolean;
+    accentCol: string;
+    playingCol: string;
+  },
+): void {
+  const { x, y, w, h, primaryPlacement, activeMidis, isPlaying, accentCol, playingCol } = opts;
+  const all = profile.allPlacements();
+  const lower = all.filter((p) => p.layer !== "upper");
+  const upper = all.filter((p) => p.layer === "upper");
+
+  const spanX = x + w * 0.12;
+  const spanW = w * 0.76;
+  const bridgeY = y + h * 0.24;
+
+  const drawRow = (row: readonly InstrumentPlacement[], isUpper: boolean) => {
+    const count = Math.max(1, row.length);
+    const step = spanW / count;
+    row.forEach((p, idx) => {
+      const rank = p.rankFromCenter ?? Math.abs(idx - Math.floor(count / 2));
+      const maxRank = Math.ceil(count / 2);
+      const frac = 1 - (rank / Math.max(1, maxRank)) * 0.48;
+      const tineLen = h * (isUpper ? 0.28 : 0.38) * frac;
+      const tx = spanX + idx * step + 1;
+      const tw = Math.max(5, step - 2);
+      const ty = bridgeY + (isUpper ? -h * 0.02 : h * 0.03);
+      const isActive = primaryPlacement?.id === p.id || activeMidis.has(p.pitchMidi);
+
+      rec.beginGroup({
+        id: p.id,
+        meta: { role: "button", label: p.label, pitchMidi: p.pitchMidi, snap: false },
+      });
+      rec.beginPath();
+      rec.roundRect(tx, ty, tw, tineLen, 3);
+      if (isActive) {
+        const col = isPlaying ? playingCol : accentCol;
+        rec.fillStyle = isPlaying ? "rgba(74, 222, 128, 0.56)" : "rgba(56, 189, 248, 0.5)";
+        rec.fill();
+        rec.strokeStyle = col;
+        rec.lineWidth = 2;
+        rec.stroke();
+
+        // Floating note pill at the vibrating tine tip
+        const tipY = ty + tineLen + 4;
+        rec.beginPath();
+        rec.roundRect(tx + tw / 2 - 18, tipY, 36, 17, 8);
+        rec.fillStyle = col;
+        rec.fill();
+        rec.font = `700 10px ${FONT}`;
+        rec.fillStyle = "#ffffff";
+        rec.textAlign = "center";
+        rec.fillText(noteName(p.pitchMidi), tx + tw / 2, tipY + 12);
+        rec.textAlign = "start";
+      } else {
+        rec.fillStyle = "rgba(0, 0, 0, 0.001)";
+        rec.fill();
+      }
+      rec.endGroup();
+    });
+  };
+
+  drawRow(lower, false);
+  drawRow(upper, true);
+}
+
+function drawPonticLyraOverlay(
+  rec: RecordingContext,
+  profile: PortableInstrumentProfile,
+  opts: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    primaryPlacement: InstrumentPlacement | null;
+    isPlaying: boolean;
+    accentCol: string;
+    playingCol: string;
+  },
+): void {
+  const { x, y, w, h, primaryPlacement, isPlaying, accentCol, playingCol } = opts;
+  const openMidis = [69, 64, 59]; // A4, E4, B3
+  const stringXs = [x + w * 0.44, x + w * 0.5, x + w * 0.56];
+  const nutY = y + h * 0.25;
+  const bridgeY = y + h * 0.72;
+  const fingerSpan = h * 0.36;
+
+  stringXs.forEach((sx, idx) => {
+    const isActiveString = primaryPlacement?.stringIndex === idx;
+    rec.beginGroup({
+      id: `lyra-string-${idx}`,
+      meta: {
+        role: "button",
+        label: `Pontic Lyra string ${idx + 1}`,
+        pitchMidi: openMidis[idx]!,
+        snap: false,
+      },
+    });
+    rec.beginPath();
+    rec.rect(sx - 5, nutY, 10, bridgeY - nutY);
+    rec.fillStyle = "rgba(0, 0, 0, 0.001)";
+    rec.fill();
+
+    if (isActiveString && primaryPlacement) {
+      const col = isPlaying ? playingCol : accentCol;
+      rec.beginPath();
+      rec.moveTo(sx, nutY);
+      rec.lineTo(sx, bridgeY);
+      rec.strokeStyle = col;
+      rec.lineWidth = 2.6;
+      rec.stroke();
+
+      const normPos = primaryPlacement.normalizedPosition ?? 0;
+      const dotY = nutY + normPos * fingerSpan;
+      rec.beginPath();
+      rec.arc(sx, dotY, 7, 0, Math.PI * 2);
+      rec.fillStyle = col;
+      rec.fill();
+      rec.strokeStyle = "#ffffff";
+      rec.lineWidth = 2;
+      rec.stroke();
+
+      // Pitch pill beside finger dot
+      rec.beginPath();
+      rec.roundRect(sx + 12, dotY - 9, 36, 18, 9);
+      rec.fillStyle = col;
+      rec.fill();
+      rec.font = `700 10px ${FONT}`;
+      rec.fillStyle = "#ffffff";
+      rec.textAlign = "center";
+      rec.fillText(noteName(primaryPlacement.pitchMidi), sx + 30, dotY + 3.5);
+      rec.textAlign = "start";
+    }
+    rec.endGroup();
+  });
+}

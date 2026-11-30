@@ -19,6 +19,7 @@ export interface InstrumentPlacement {
   tineIndex?: number;
   side?: "left" | "center" | "right";
   rankFromCenter?: number;
+  layer?: "lower" | "upper";
   /** For continuous fretless instruments (Pontic lyra) */
   stringIndex?: number;
   stringName?: string;
@@ -221,10 +222,84 @@ function buildPonticLyraProfile(): PortableInstrumentProfile {
   };
 }
 
+function buildChromaticKalimbaProfile(
+  id: string,
+  name: string,
+  shortName: string,
+  lowerDegrees: readonly number[],
+  upperDegrees: readonly number[],
+  description: string,
+): PortableInstrumentProfile {
+  const buildRow = (
+    degrees: readonly number[],
+    layer: "lower" | "upper",
+  ): InstrumentPlacement[] => {
+    const left: { midi: number; rank: number }[] = [];
+    const right: { midi: number; rank: number }[] = [];
+    for (let i = 1; i < degrees.length; i++) {
+      const rank = Math.ceil(i / 2);
+      if (i % 2 === 1) left.unshift({ midi: degrees[i]!, rank });
+      else right.push({ midi: degrees[i]!, rank });
+    }
+    const ordered = [
+      ...left.map((d) => ({ ...d, side: "left" as const })),
+      { midi: degrees[0]!, rank: 0, side: "center" as const },
+      ...right.map((d) => ({ ...d, side: "right" as const })),
+    ];
+    return ordered.map((item, idx) => ({
+      id: `tine-${layer}-${idx + 1}-${item.midi}`,
+      pitchMidi: item.midi,
+      label: `Tine ${idx + 1} (${layer === "upper" ? "Upper" : "Lower"} · ${noteName(item.midi)})`,
+      tineIndex: idx,
+      side: item.side,
+      rankFromCenter: item.rank,
+      layer,
+      articulationHint:
+        layer === "upper" ? "Upper chromatic row pluck" : "Lower diatonic row pluck",
+    }));
+  };
+
+  const lower = buildRow(lowerDegrees, "lower");
+  const upper = buildRow(upperDegrees, "upper");
+  const all = [...lower, ...upper];
+  const minMidi = Math.min(...all.map((p) => p.pitchMidi));
+  const maxMidi = Math.max(...all.map((p) => p.pitchMidi));
+
+  return {
+    id,
+    name,
+    shortName,
+    family: "kalimba",
+    pitchControl: "discrete",
+    articulation: "pluck",
+    minMidi,
+    maxMidi,
+    description,
+    placementsForPitch: (midi) => all.filter((p) => p.pitchMidi === Math.round(midi)),
+    allPlacements: () => all,
+  };
+}
+
 export const PORTABLE_INSTRUMENTS: readonly PortableInstrumentProfile[] = [
   buildHarmonicaInstrumentProfile(STANDARD_C12),
   buildHarmonicaInstrumentProfile(STANDARD_C10),
   buildKalimba17Profile(),
+  buildChromaticKalimbaProfile(
+    "kalimba-34c",
+    "34-Key Chromatic Kalimba (Double-Layer C)",
+    "Kalimba (34-Key)",
+    [60, 62, 64, 65, 67, 69, 71, 72, 74, 76, 77, 79, 81, 83, 84, 86, 88],
+    [61, 63, 66, 68, 70, 73, 75, 78, 80, 82, 85, 87, 57, 58, 59, 89, 90],
+    "Double-layer 34-key chromatic flatboard kalimba (17 lower diatonic + 17 upper chromatic tines).",
+  ),
+  buildChromaticKalimbaProfile(
+    "kalimba-41c",
+    "41-Key Chromatic Kalimba (Wide Double-Layer C)",
+    "Kalimba (41-Key)",
+    [53, 55, 57, 59, 60, 62, 64, 65, 67, 69, 71, 72, 74, 76, 77, 79, 81, 83, 84, 86, 88],
+    [54, 56, 58, 61, 63, 66, 68, 70, 73, 75, 78, 80, 82, 85, 87, 89, 90, 91, 92, 93],
+    "Wide 41-key double-layer chromatic flatboard kalimba (F3–A6, 21 lower + 20 upper tines).",
+  ),
   buildKeyboardProfile(
     "melodica-37",
     "37-Key Melodica (F3–F6)",
@@ -254,11 +329,11 @@ export function getPortableInstrumentProfile(id: string): PortableInstrumentProf
   return (
     PORTABLE_INSTRUMENTS.find((item) => item.id === id) ??
     (id === "standard-c-10" || id === "harmonica-10-c"
-      ? PORTABLE_INSTRUMENTS[1]!
+      ? PORTABLE_INSTRUMENTS.find((item) => item.id === "harmonica-c10")!
       : id === "kalimba-17-c"
-        ? PORTABLE_INSTRUMENTS[2]!
+        ? PORTABLE_INSTRUMENTS.find((item) => item.id === "kalimba-17c")!
         : id === "pontic-lyra-3"
-          ? PORTABLE_INSTRUMENTS[5]!
+          ? PORTABLE_INSTRUMENTS.find((item) => item.id === "pontic-lyra")!
           : PORTABLE_INSTRUMENTS[0]!)
   );
 }
