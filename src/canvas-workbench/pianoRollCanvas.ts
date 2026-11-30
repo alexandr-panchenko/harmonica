@@ -554,6 +554,45 @@ export function drawPianoRollPlayheadToCanvasIr(
   rec.fill();
 }
 
+export interface StaffDurationSpan {
+  readonly startX: number;
+  readonly endX: number;
+  readonly width: number;
+  readonly y: number;
+  readonly height: number;
+}
+
+/**
+ * Computes the actual horizontal musical space (slot width) occupied by an engraved note/rest
+ * on the staff — up to the next event on the same system, or proportional to duration on the last event.
+ */
+export function computeEngravedEventDurationSpan(
+  score: EngravedVectorScore,
+  eventId: string,
+  scoreX: number,
+  scoreY: number,
+): StaffDurationSpan | null {
+  const idx = score.eventGroups.findIndex((g) => g.eventId === eventId);
+  if (idx < 0) return null;
+  const g = score.eventGroups[idx]!;
+  const next = score.eventGroups[idx + 1];
+  const sameSystem = next && Math.abs(next.staffTop - g.staffTop) < 30 && next.x > g.x;
+  const spanW = sameSystem
+    ? Math.max(22, next.x - g.x - 4)
+    : Math.max(22, (g.durationTick / CANONICAL_PPQ) * 32);
+  const startX = scoreX + g.x;
+  const endX = startX + spanW;
+  const y = scoreY + Math.min(g.y, g.staffTop);
+  const bottom = scoreY + Math.max(g.y + g.height, g.staffBottom);
+  return {
+    startX,
+    endX,
+    width: spanW,
+    y,
+    height: Math.max(24, bottom - y),
+  };
+}
+
 /**
  * Overlay mode: draws semi-transparent MIDI pitch/duration ribbons directly aligned to each
  * engraved notehead on the staff, showing exact MIDI pitch + duration proportion.
