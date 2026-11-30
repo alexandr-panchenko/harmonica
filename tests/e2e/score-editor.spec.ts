@@ -127,15 +127,15 @@ test("direct canvas note click selects note, vertical drag changes pitch, and mi
   const canvasBox = await page.getByTestId("canvas-ir-board").boundingBox();
   expect(canvasBox).not.toBeNull();
 
-  // On 1280px desktop with viewport (x=24, y=8, zoom=1), Note #3 (F4) is at (~257, ~164) inside the board stage
+  // With the Visual Note Tray (56px + 10px gap) above the Score Card, Note #3 (F4) is at (~257, ~224) inside the board stage
   const note3X = canvasBox!.x + 257;
-  const note3Y = canvasBox!.y + 164;
+  const note3Y = canvasBox!.y + 224;
   await page.mouse.click(note3X, note3Y);
   await expect(readout).toContainText("F4");
 
   // Click directly on Note #4 (G4)
   const note4X = canvasBox!.x + 299;
-  const note4Y = canvasBox!.y + 160;
+  const note4Y = canvasBox!.y + 220;
   await page.mouse.click(note4X, note4Y);
   await expect(readout).toContainText("G4");
 
@@ -156,46 +156,73 @@ test("direct canvas note click selects note, vertical drag changes pitch, and mi
   }
   await page.screenshot({
     path: "/tmp/canvas-studio-far-right-note.png",
-    clip: { x: 40, y: 80, width: 920, height: 220 },
+    clip: { x: 40, y: 120, width: 920, height: 220 },
   });
 });
 
-test("palette drag adds notes to staff, dragging note off staff deletes it, and Piano Roll + Overlay modes work with live playback", async ({
+test("visual Note Tray drag adds notes, horizontal drag swaps notes, dragging off staff deletes, and Piano Roll + Overlay work", async ({
   page,
 }, testInfo) => {
-  test.skip(testInfo.project.name !== "desktop", "desktop staff drag + piano roll E2E");
+  test.skip(
+    testInfo.project.name !== "desktop",
+    "desktop visual note tray + swap + piano roll E2E",
+  );
   await page.goto("tools/score-import/");
   await expect(page.getByTestId("canvas-ir-board")).toBeVisible();
 
   const noteButtons = page.locator('[role="button"][aria-label^="Note "]');
   await expect(noteButtons).toHaveCount(15);
 
+  // Capture the new Visual Note Tray above the score for visual inspection
+  await page.screenshot({ path: "/tmp/canvas-studio-note-tray.png" });
+
   const canvasBox = await page.getByTestId("canvas-ir-board").boundingBox();
   expect(canvasBox).not.toBeNull();
 
-  // 1. Drag the "+ 1/4" palette chip (top-right of Score Card header) directly onto the staff
-  // Viewport (x=24, y=8, zoom=1); paletteRight = 60+920-12 = 968; 1/4 chip is 2nd of 4 (w=54, gap=6) -> centerX ~ 821, centerY ~ 36
-  const paletteQuarterX = canvasBox!.x + 24 + 821;
-  const paletteQuarterY = canvasBox!.y + 8 + 36;
-  const staffDropX = canvasBox!.x + 340;
-  const staffDropY = canvasBox!.y + 150;
+  // 1. Horizontal note swap: drag Note #4 (G4) horizontally to the left of Note #1 (E4) so G4 becomes Note #1!
+  const readout = page.getByTestId("canvas-selected-readout");
+  const note1X = canvasBox!.x + 178;
+  const note1Y = canvasBox!.y + 224;
+  const note4X = canvasBox!.x + 299;
+  const note4Y = canvasBox!.y + 220;
+  const beforeNote1X = canvasBox!.x + 150;
+  await page.mouse.move(note4X, note4Y);
+  await page.mouse.down();
+  await page.mouse.move(beforeNote1X, note4Y, { steps: 10 });
+  await page.mouse.up();
+  await expect(page.getByTitle("Undo (Ctrl/Cmd+Z)")).toBeEnabled();
+  await page.mouse.click(note1X, note1Y);
+  await expect(readout).toContainText("G4");
 
-  await page.mouse.move(paletteQuarterX, paletteQuarterY);
+  // Undo horizontal swap restores E4 as Note #1
+  await page.getByTitle("Undo (Ctrl/Cmd+Z)").click();
+  await page.mouse.click(note1X, note1Y);
+  await expect(readout).toContainText("E4");
+
+  // 2. Drag the real drawn Quarter Note (3rd of 6 tokens) from the Visual Note Tray above the score directly onto the staff
+  // Viewport (x=24, y=8, zoom=1); trayRight = 60+920-14 = 966; 6 tokens (w=58, gap=10 -> total=398 -> startX=568)
+  // Quarter note (idx=2): centerX = 568 + 2*68 + 29 = 733, centerY = 12 + 28 = 40
+  const trayQuarterX = canvasBox!.x + 24 + 733;
+  const trayQuarterY = canvasBox!.y + 8 + 40;
+  const staffDropX = canvasBox!.x + 340;
+  const staffDropY = canvasBox!.y + 210;
+
+  await page.mouse.move(trayQuarterX, trayQuarterY);
   await page.mouse.down();
   await page.mouse.move(staffDropX, staffDropY, { steps: 10 });
   await page.mouse.up();
   await expect(noteButtons).toHaveCount(16);
 
-  // 2. Drag Note #3 (F4) OFF the staff (above the Score Card) to delete it
+  // 3. Drag Note #3 (F4) OFF the staff (above the Score Card) to delete it
   const note3X = canvasBox!.x + 257;
-  const note3Y = canvasBox!.y + 164;
+  const note3Y = canvasBox!.y + 224;
   await page.mouse.move(note3X, note3Y);
   await page.mouse.down();
-  await page.mouse.move(note3X, canvasBox!.y + 6, { steps: 10 });
+  await page.mouse.move(note3X, canvasBox!.y + 24, { steps: 10 });
   await page.mouse.up();
   await expect(noteButtons).toHaveCount(15);
 
-  // 3. Switch to Piano Roll ("Roll") mode, verify MIDI bars + piano keys render, play, and capture screenshot
+  // 4. Switch to Piano Roll ("Roll") mode, verify MIDI bars + piano keys render, play, and capture screenshot
   await page.getByTestId("view-mode-piano-roll").click();
   const midiButtons = page.locator('[role="button"][aria-label^="MIDI Note "]');
   await expect(midiButtons).toHaveCount(15);
@@ -204,7 +231,7 @@ test("palette drag adds notes to staff, dragging note off staff deletes it, and 
   await page.screenshot({ path: "/tmp/canvas-studio-piano-roll.png" });
   await page.getByTestId("studio-play-btn").click();
 
-  // 4. Switch to Overlay mode (Staff + MIDI ribbons overlaid), play, and capture screenshot
+  // 5. Switch to Overlay mode (Staff + MIDI ribbons overlaid), play, and capture screenshot
   await page.getByTestId("view-mode-overlay").click();
   await expect(noteButtons).toHaveCount(15);
   await page.getByTestId("studio-play-btn").click();

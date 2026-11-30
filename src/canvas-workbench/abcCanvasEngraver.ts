@@ -679,6 +679,7 @@ export interface DrawEngravedVectorScoreOptions {
   readonly dragPreview?: {
     readonly eventId: string;
     readonly deltaSteps: number;
+    readonly deltaX?: number;
     readonly deleteIntent?: boolean;
     readonly previewLabel?: string;
   } | null;
@@ -718,8 +719,10 @@ export function drawEngravedEventGroupToCanvasIr(
   const isOutOfRange = opts.outOfRangeEventIds.has(group.eventId);
   const isDraggingThis = opts.dragPreview?.eventId === group.eventId;
   const isDeleteIntent = Boolean(isDraggingThis && opts.dragPreview?.deleteIntent);
+  const dragOffsetX = isDraggingThis ? (opts.dragPreview?.deltaX ?? 0) : 0;
   const isDragging = Boolean(
-    isDraggingThis && ((opts.dragPreview?.deltaSteps ?? 0) !== 0 || isDeleteIntent),
+    isDraggingThis &&
+    ((opts.dragPreview?.deltaSteps ?? 0) !== 0 || Math.abs(dragOffsetX) > 4 || isDeleteIntent),
   );
 
   const deleteCol = "#dc2626";
@@ -737,7 +740,7 @@ export function drawEngravedEventGroupToCanvasIr(
   const dragOffsetY = isDeleteIntent ? Math.max(-44, Math.min(44, -dragSteps * 5)) : -dragSteps * 5;
 
   // Subtle selection / active playing halo aligned directly to the note's exact measured box
-  const bx = opts.x + group.x - 4;
+  const bx = opts.x + group.x - 4 + dragOffsetX;
   const by = opts.y + group.y - 4 + dragOffsetY;
   const bw = group.width + 8;
   const bh = group.height + 8;
@@ -781,7 +784,7 @@ export function drawEngravedEventGroupToCanvasIr(
 
   // Replay the actual abcjs vector notehead / stem / accidental / flag commands directly!
   rec.save();
-  rec.translate(opts.x, opts.y + dragOffsetY);
+  rec.translate(opts.x + dragOffsetX, opts.y + dragOffsetY);
   rec.scale(scaleX, scaleY);
   rec.translate(-score.viewBox.x, -score.viewBox.y);
   for (const node of group.nodes) {
@@ -789,7 +792,7 @@ export function drawEngravedEventGroupToCanvasIr(
   }
   rec.restore();
 
-  // Live vertical drag pitch / delete-off-staff readout
+  // Live drag pitch / horizontal swap / delete-off-staff readout
   if (isDragging) {
     rec.font = "700 11px Inter, ui-sans-serif, system-ui, sans-serif";
     rec.fillStyle = isDeleteIntent ? deleteCol : opts.accentColor;
@@ -797,7 +800,11 @@ export function drawEngravedEventGroupToCanvasIr(
     const label = isDeleteIntent
       ? "Drop to delete"
       : (opts.dragPreview?.previewLabel ?? `${dragSteps > 0 ? "+" : ""}${dragSteps} step`);
-    rec.fillText(label, opts.x + group.x + group.width / 2, opts.y + group.y + dragOffsetY - 8);
+    rec.fillText(
+      label,
+      opts.x + group.x + group.width / 2 + dragOffsetX,
+      opts.y + group.y + dragOffsetY - 8,
+    );
     rec.textAlign = "start";
   }
 

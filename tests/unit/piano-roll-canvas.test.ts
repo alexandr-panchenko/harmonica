@@ -2,11 +2,14 @@ import { describe, expect, it } from "bun:test";
 import { RecordingContext } from "canvas-ir";
 import {
   computePianoRollLayout,
+  drawDraggableNoteTokenToCanvasIr,
   drawPianoRollBarToCanvasIr,
   drawPianoRollGridToCanvasIr,
   pianoRollPointToMidiAndTick,
+  resolvePianoRollReorderTarget,
   snapDurationTick,
 } from "../../src/canvas-workbench/pianoRollCanvas";
+import { applyEditCommand } from "../../src/score-editor/EditableArrangement";
 import type { EditableArrangement } from "../../src/score-editor/editorTypes";
 
 function makeArrangement(): EditableArrangement {
@@ -127,6 +130,88 @@ describe("pianoRollCanvas layout and coordinate mapping", () => {
       });
     }
 
+    expect(rec.getDocument().ops.length).toBeGreaterThan(20);
+  });
+
+  it("reorders events horizontally via reorder-event and recalculates canonical startTicks", async () => {
+    const { Midi } = await import("@tonejs/midi");
+    const { importMidi } = await import("../../src/score-import/core");
+    const { createEditableArrangementFromCandidate } =
+      await import("../../src/score-editor/EditableArrangement");
+    const midi = new Midi();
+    midi.header.fromJSON({ ...midi.header.toJSON(), ppq: 480 });
+    midi.header.setTempo(120);
+    const track = midi.addTrack();
+    track.addNote({ midi: 60, ticks: 0, durationTicks: 480, velocity: 0.8 });
+    track.addNote({ midi: 64, ticks: 480, durationTicks: 480, velocity: 0.8 });
+    track.addNote({ midi: 67, ticks: 960, durationTicks: 960, velocity: 0.8 });
+    const source = await importMidi(new Uint8Array(midi.toArray()), "reorder-test.mid");
+    const project = createEditableArrangementFromCandidate(source);
+    const originalIds = project.arrangement.events.map((e) => e.id);
+    expect(originalIds.length).toBe(3);
+
+    const res = applyEditCommand(project, {
+      type: "reorder-event",
+      eventId: originalIds[2]!,
+      targetIndex: 0,
+    });
+    expect(res.project.arrangement.events.map((e) => e.id)).toEqual([
+      originalIds[2]!,
+      originalIds[0]!,
+      originalIds[1]!,
+    ]);
+    expect(res.project.arrangement.events.map((e) => e.startTick)).toEqual([0, 1920, 2880]);
+  });
+
+  it("resolves Piano Roll horizontal reorder targets and renders visual Note Tray tokens", () => {
+    const arr = makeArrangement();
+    const layout = computePianoRollLayout(arr, { x: 72, y: 64, width: 896, height: 244 });
+    const c4 = layout.barByEventId.get("e1")!;
+    const target = resolvePianoRollReorderTarget(layout, arr.events, "e3", c4.x + 1);
+    expect(target).not.toBeNull();
+    expect(target!.targetIndex).toBe(0);
+
+    const rec = new RecordingContext({
+      measureText: (text) => ({
+        width: text.length * 6,
+        actualBoundingBoxLeft: 0,
+        actualBoundingBoxRight: text.length * 6,
+        actualBoundingBoxAscent: 9,
+        actualBoundingBoxDescent: 3,
+        fontBoundingBoxAscent: 10,
+        fontBoundingBoxDescent: 3,
+      }),
+    });
+    for (const ticks of [3840, 1920, 960, 480, 240]) {
+      drawDraggableNoteTokenToCanvasIr(rec, {
+        x: 10,
+        y: 10,
+        width: 58,
+        height: 44,
+        ticks,
+        kind: "note",
+        label: String(ticks),
+        dark: false,
+        inkCol: "#1f2421",
+        mutedCol: "#5e6560",
+        borderCol: "#d5d2c8",
+        accentCol: "#1b5293",
+      });
+    }
+    drawDraggableNoteTokenToCanvasIr(rec, {
+      x: 80,
+      y: 10,
+      width: 58,
+      height: 44,
+      ticks: 960,
+      kind: "rest",
+      label: "Rest",
+      dark: false,
+      inkCol: "#1f2421",
+      mutedCol: "#5e6560",
+      borderCol: "#d5d2c8",
+      accentCol: "#1b5293",
+    });
     expect(rec.getDocument().ops.length).toBeGreaterThan(20);
   });
 });

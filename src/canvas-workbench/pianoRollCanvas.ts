@@ -461,6 +461,7 @@ export function drawPianoRollBarToCanvasIr(
     readonly isPlaying: boolean;
     readonly isOutOfRange: boolean;
     readonly dragMidiDelta?: number;
+    readonly dragDeltaX?: number;
     readonly dragDelete?: boolean;
     readonly resizeDurationTick?: number;
   },
@@ -473,7 +474,7 @@ export function drawPianoRollBarToCanvasIr(
       ? Math.max(14, opts.resizeDurationTick * layout.pxPerTick - 2)
       : bar.width;
 
-  const bx = bar.x;
+  const bx = bar.x + (opts.dragDeltaX ?? 0);
   const by = bar.y + offsetY;
   const bw = previewWidth;
   const bh = bar.height;
@@ -630,4 +631,217 @@ export function drawStaffMidiOverlayToCanvasIr(
     rec.fillStyle = stroke;
     rec.fillText(noteName(g.midi), rx + 2, ry - 3);
   }
+}
+
+export interface ReorderTarget {
+  readonly targetIndex: number;
+  readonly cursorX: number;
+  readonly topY: number;
+  readonly bottomY: number;
+}
+
+/**
+ * Resolves which arrangement index a dragged staff note should move/swap to based on horizontal pointer position.
+ */
+export function resolveStaffReorderTarget(
+  score: EngravedVectorScore,
+  events: readonly { readonly id: string }[],
+  draggedEventId: string,
+  scoreX: number,
+  scoreY: number,
+  worldX: number,
+  worldY: number,
+): ReorderTarget | null {
+  const fromIdx = events.findIndex((e) => e.id === draggedEventId);
+  if (fromIdx < 0 || score.eventGroups.length < 2) return null;
+
+  const localX = worldX - scoreX;
+  const localY = worldY - scoreY;
+
+  let nearest = score.eventGroups[0]!;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const g of score.eventGroups) {
+    const cx = g.x + g.width / 2;
+    const cy = g.y + g.height / 2;
+    const dist = Math.abs(localY - cy) * 2.2 + Math.abs(localX - cx);
+    if (dist < bestDist) {
+      bestDist = dist;
+      nearest = g;
+    }
+  }
+
+  const nearestIdx = events.findIndex((e) => e.id === nearest.eventId);
+  if (nearestIdx < 0) return null;
+
+  const centerX = nearest.x + nearest.width / 2;
+  const placeBefore = localX < centerX;
+  let targetIndex = placeBefore ? nearestIdx : nearestIdx + 1;
+  if (targetIndex > fromIdx) {
+    targetIndex -= 1;
+  }
+  targetIndex = Math.max(0, Math.min(events.length - 1, targetIndex));
+  if (targetIndex === fromIdx) return null;
+
+  const cursorX = scoreX + (placeBefore ? nearest.x - 6 : nearest.x + nearest.width + 6);
+  return {
+    targetIndex,
+    cursorX,
+    topY: scoreY + nearest.staffTop - 6,
+    bottomY: scoreY + nearest.staffBottom + 6,
+  };
+}
+
+/**
+ * Resolves which arrangement index a dragged Piano Roll note should move/swap to based on horizontal pointer position.
+ */
+export function resolvePianoRollReorderTarget(
+  layout: PianoRollLayout,
+  events: readonly { readonly id: string }[],
+  draggedEventId: string,
+  worldX: number,
+): ReorderTarget | null {
+  const fromIdx = events.findIndex((e) => e.id === draggedEventId);
+  if (fromIdx < 0 || layout.bars.length < 2) return null;
+
+  let nearest = layout.bars[0]!;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const bar of layout.bars) {
+    const cx = bar.x + bar.width / 2;
+    const dist = Math.abs(worldX - cx);
+    if (dist < bestDist) {
+      bestDist = dist;
+      nearest = bar;
+    }
+  }
+
+  const nearestIdx = events.findIndex((e) => e.id === nearest.eventId);
+  if (nearestIdx < 0) return null;
+
+  const centerX = nearest.x + nearest.width / 2;
+  const placeBefore = worldX < centerX;
+  let targetIndex = placeBefore ? nearestIdx : nearestIdx + 1;
+  if (targetIndex > fromIdx) {
+    targetIndex -= 1;
+  }
+  targetIndex = Math.max(0, Math.min(events.length - 1, targetIndex));
+  if (targetIndex === fromIdx) return null;
+
+  const cursorX = placeBefore ? nearest.x - 3 : nearest.x + nearest.width + 3;
+  return {
+    targetIndex,
+    cursorX,
+    topY: layout.gridY,
+    bottomY: layout.gridY + layout.gridH,
+  };
+}
+
+/**
+ * Draws a real, tactile musical note (or rest) in native CanvasIR vectors for the visual Note Shelf
+ * sitting directly above the score — users see actual notes and drag them straight onto the score.
+ */
+export function drawDraggableNoteTokenToCanvasIr(
+  rec: RecordingContext,
+  opts: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+    readonly ticks: number;
+    readonly kind: "note" | "rest";
+    readonly label: string;
+    readonly dark: boolean;
+    readonly inkCol: string;
+    readonly mutedCol: string;
+    readonly borderCol: string;
+    readonly accentCol: string;
+    readonly active?: boolean;
+  },
+): void {
+  const { x, y, width, height, ticks, kind, label, dark, inkCol, mutedCol, borderCol, accentCol } =
+    opts;
+
+  // Tactile note tile background
+  rec.beginPath();
+  rec.roundRect(x, y, width, height, 10);
+  rec.fillStyle = opts.active
+    ? dark
+      ? "rgba(142, 192, 255, 0.2)"
+      : "rgba(27, 82, 147, 0.1)"
+    : dark
+      ? "#252926"
+      : "#ffffff";
+  rec.fill();
+  rec.strokeStyle = opts.active ? accentCol : borderCol;
+  rec.lineWidth = opts.active ? 1.6 : 1;
+  rec.stroke();
+
+  const cx = x + width / 2;
+  const headY = y + height - 19;
+  const glyphCol = opts.active ? accentCol : inkCol;
+
+  if (kind === "rest") {
+    // Crisp quarter-rest zig-zag glyph
+    rec.beginPath();
+    rec.moveTo(cx - 3, y + 10);
+    rec.lineTo(cx + 3, y + 16);
+    rec.lineTo(cx - 3, y + 22);
+    rec.lineTo(cx + 3, y + 28);
+    rec.quadraticCurveTo(cx - 3, y + 30, cx - 1, y + 34);
+    rec.strokeStyle = glyphCol;
+    rec.lineWidth = 2.1;
+    rec.lineCap = "round";
+    rec.lineJoin = "round";
+    rec.stroke();
+  } else {
+    const isHollow = ticks >= 1920; // Whole (3840) or Half (1920)
+    const hasStem = ticks < 3840;
+    const flagCount = ticks <= 240 ? 2 : ticks <= 480 ? 1 : 0;
+
+    // Tilted oval notehead
+    rec.save();
+    rec.translate(cx - (hasStem ? 2 : 0), headY);
+    rec.rotate(-0.34);
+    rec.beginPath();
+    rec.ellipse(0, 0, 6.2, 4.3, 0, 0, Math.PI * 2);
+    if (isHollow) {
+      rec.strokeStyle = glyphCol;
+      rec.lineWidth = 2;
+      rec.stroke();
+    } else {
+      rec.fillStyle = glyphCol;
+      rec.fill();
+    }
+    rec.restore();
+
+    // Stem
+    if (hasStem) {
+      const stemX = cx + 3.5;
+      const stemTopY = y + 9;
+      rec.beginPath();
+      rec.moveTo(stemX, headY - 1);
+      rec.lineTo(stemX, stemTopY);
+      rec.strokeStyle = glyphCol;
+      rec.lineWidth = 1.8;
+      rec.stroke();
+
+      // Eighth / Sixteenth curved flags
+      for (let f = 0; f < flagCount; f++) {
+        const fy = stemTopY + f * 6;
+        rec.beginPath();
+        rec.moveTo(stemX, fy);
+        rec.bezierCurveTo(stemX + 8, fy + 2, stemX + 10, fy + 9, stemX + 5, fy + 14);
+        rec.strokeStyle = glyphCol;
+        rec.lineWidth = 1.9;
+        rec.lineCap = "round";
+        rec.stroke();
+      }
+    }
+  }
+
+  // Subtle duration caption at bottom of tile
+  rec.font = `600 9.5px ${FONT}`;
+  rec.fillStyle = opts.active ? accentCol : mutedCol;
+  rec.textAlign = "center";
+  rec.fillText(label, cx, y + height - 4);
+  rec.textAlign = "start";
 }
