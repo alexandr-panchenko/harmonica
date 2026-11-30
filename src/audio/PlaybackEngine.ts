@@ -4,6 +4,9 @@ import { OutputContaminationGuard } from "./OutputContaminationGuard";
 import { ReferencePlaybackSession } from "./ReferencePlaybackSession";
 
 export type SampleZoneStatus = "idle" | "loading" | "sampled" | "failed";
+export type PlaybackVoiceFamily =
+  "harmonica" | "kalimba" | "melodica" | "midi-keyboard" | "pontic-lyra";
+
 interface SampleZone {
   midi: number;
   file: string;
@@ -13,6 +16,7 @@ interface SampleZone {
 }
 interface Voice {
   source: AudioScheduledSourceNode;
+  extraSources?: AudioScheduledSourceNode[];
   gain: GainNode;
   referenceSessionId?: number;
 }
@@ -23,6 +27,7 @@ type SampleFetch = (input: RequestInfo | URL) => Promise<Response>;
 export class PlaybackEngine {
   private context?: AudioContext;
   private preloadPromise?: Promise<void>;
+  private voiceFamily: PlaybackVoiceFamily = "harmonica";
   private zones: SampleZone[] = [60, 64, 67, 72, 76, 79, 84, 88, 91, 96].map((midi, index) => ({
     midi,
     file: SAMPLE_FILES[index]!,
@@ -39,6 +44,12 @@ export class PlaybackEngine {
       new AudioContext({ latencyHint: "interactive" }),
     private readonly sampleFetch: SampleFetch = (input) => globalThis.fetch(input),
   ) {}
+  setVoiceFamily(family: PlaybackVoiceFamily): void {
+    this.voiceFamily = family;
+  }
+  getVoiceFamily(): PlaybackVoiceFamily {
+    return this.voiceFamily;
+  }
   async ready(): Promise<AudioContext> {
     this.context ??= this.contextFactory();
     if (this.context.state === "suspended") await this.context.resume();
@@ -83,39 +94,55 @@ export class PlaybackEngine {
       if (this.zones.some((zone) => zone.status === "failed")) this.preloadPromise = undefined;
     }
   }
-  async noteOn(key: string, midi: number, at?: number): Promise<void> {
+  async noteOn(
+    key: string,
+    midi: number,
+    at?: number,
+    voiceFamily: PlaybackVoiceFamily = this.voiceFamily,
+  ): Promise<void> {
     const context = await this.ready();
-    try {
-      await this.preload();
-    } catch {
-      /* explicit fallback below */
+    if (voiceFamily === "harmonica") {
+      try {
+        await this.preload();
+      } catch {
+        /* explicit fallback below */
+      }
     }
     const start = Math.max(context.currentTime, at ?? context.currentTime),
       gain = context.createGain();
     gain.connect(context.destination);
-    gain.gain.setValueAtTime(0, start);
-    gain.gain.linearRampToValueAtTime(0.22, start + 0.035);
     let source: AudioScheduledSourceNode;
-    const zone = nearestZone(this.zones, midi);
-    if (zone?.buffer) {
-      const sampler = context.createBufferSource();
-      sampler.buffer = zone.buffer;
-      sampler.playbackRate.value = 2 ** ((midi - zone.midi) / 12);
-      sampler.loop = true;
-      sampler.loopStart = Math.min(0.7, zone.buffer.duration * 0.2);
-      sampler.loopEnd = Math.max(sampler.loopStart + 0.25, zone.buffer.duration - 0.45);
-      sampler.connect(gain);
-      source = sampler;
+    let extraSources: AudioScheduledSourceNode[] | undefined;
+    if (voiceFamily === "harmonica") {
+      gain.gain.setValueAtTime(0, start);
+      gain.gain.linearRampToValueAtTime(0.22, start + 0.035);
+      const zone = nearestZone(this.zones, midi);
+      if (zone?.buffer) {
+        const sampler = context.createBufferSource();
+        sampler.buffer = zone.buffer;
+        sampler.playbackRate.value = 2 ** ((midi - zone.midi) / 12);
+        sampler.loop = true;
+        sampler.loopStart = Math.min(0.7, zone.buffer.duration * 0.2);
+        sampler.loopEnd = Math.max(sampler.loopStart + 0.25, zone.buffer.duration - 0.45);
+        sampler.connect(gain);
+        source = sampler;
+      } else {
+        const oscillator = context.createOscillator();
+        oscillator.type = "triangle";
+        oscillator.frequency.value = midiToFrequency(midi);
+        oscillator.connect(gain);
+        source = oscillator;
+      }
+      source.start(start);
     } else {
-      const oscillator = context.createOscillator();
-      oscillator.type = "triangle";
-      oscillator.frequency.value = midiToFrequency(midi);
-      oscillator.connect(gain);
-      source = oscillator;
+      const synth = buildSynthesizedVoice(context, gain, midi, start, voiceFamily);
+      source = synth.source;
+      extraSources = synth.extraSources;
+      source.start(start);
+      extraSources?.forEach((s) => s.start(start));
     }
-    source.start(start);
-    this.voices.get(key)?.source.stop();
-    this.voices.set(key, { source, gain });
+    stopVoiceSources(this.voices.get(key));
+    this.voices.set(key, { source, extraSources, gain });
     this.guard.blockFor(60_000);
     source.addEventListener("ended", () => {
       if (this.voices.get(key)?.source === source) this.voices.delete(key);
@@ -132,11 +159,7 @@ export class PlaybackEngine {
     voice.gain.gain.cancelScheduledValues(stopAt);
     voice.gain.gain.setValueAtTime(Math.max(0.001, voice.gain.gain.value), stopAt);
     voice.gain.gain.exponentialRampToValueAtTime(0.001, stopAt + 0.12);
-    try {
-      voice.source.stop(stopAt + 0.14);
-    } catch {
-      /* already stopped */
-    }
+    stopVoiceSources(voice, stopAt + 0.14);
     this.voices.delete(key);
     if (!this.voices.size) this.guard.releaseAfterTail();
   }
@@ -229,11 +252,7 @@ export class PlaybackEngine {
     if (session)
       for (const [key, voice] of this.voices) {
         if (voice.referenceSessionId === session.state.id) {
-          try {
-            voice.source.stop();
-          } catch {
-            /* already stopped */
-          }
+          stopVoiceSources(voice);
           this.voices.delete(key);
         }
       }
@@ -249,33 +268,49 @@ export class PlaybackEngine {
     const context = this.context!;
     const gain = context.createGain();
     gain.connect(context.destination);
-    gain.gain.setValueAtTime(0, start);
-    gain.gain.linearRampToValueAtTime(0.22, start + 0.035);
     let source: AudioScheduledSourceNode;
-    const zone = nearestZone(this.zones, midi);
-    if (zone?.buffer) {
-      const sampler = context.createBufferSource();
-      sampler.buffer = zone.buffer;
-      sampler.playbackRate.value = 2 ** ((midi - zone.midi) / 12);
-      sampler.loop = true;
-      sampler.loopStart = Math.min(0.7, zone.buffer.duration * 0.2);
-      sampler.loopEnd = Math.max(sampler.loopStart + 0.25, zone.buffer.duration - 0.45);
-      sampler.connect(gain);
-      source = sampler;
+    let extraSources: AudioScheduledSourceNode[] | undefined;
+
+    if (this.voiceFamily === "harmonica") {
+      gain.gain.setValueAtTime(0, start);
+      gain.gain.linearRampToValueAtTime(0.22, start + 0.035);
+      const zone = nearestZone(this.zones, midi);
+      if (zone?.buffer) {
+        const sampler = context.createBufferSource();
+        sampler.buffer = zone.buffer;
+        sampler.playbackRate.value = 2 ** ((midi - zone.midi) / 12);
+        sampler.loop = true;
+        sampler.loopStart = Math.min(0.7, zone.buffer.duration * 0.2);
+        sampler.loopEnd = Math.max(sampler.loopStart + 0.25, zone.buffer.duration - 0.45);
+        sampler.connect(gain);
+        source = sampler;
+      } else {
+        const oscillator = context.createOscillator();
+        oscillator.type = "triangle";
+        oscillator.frequency.value = midiToFrequency(midi);
+        oscillator.connect(gain);
+        source = oscillator;
+      }
+      const releaseAt = Math.max(start, end - 0.08);
+      gain.gain.setValueAtTime(0.22, releaseAt);
+      gain.gain.exponentialRampToValueAtTime(0.001, end + 0.1);
+      source.start(start);
+      source.stop(end + 0.12);
     } else {
-      const oscillator = context.createOscillator();
-      oscillator.type = "triangle";
-      oscillator.frequency.value = midiToFrequency(midi);
-      oscillator.connect(gain);
-      source = oscillator;
+      const synth = buildSynthesizedVoice(context, gain, midi, start, this.voiceFamily, end);
+      source = synth.source;
+      extraSources = synth.extraSources;
+      const stopTime = end + (this.voiceFamily === "kalimba" ? 0.35 : 0.14);
+      source.start(start);
+      source.stop(stopTime);
+      extraSources?.forEach((s) => {
+        s.start(start);
+        s.stop(stopTime);
+      });
     }
-    const releaseAt = Math.max(start, end - 0.08);
-    gain.gain.setValueAtTime(0.22, releaseAt);
-    gain.gain.exponentialRampToValueAtTime(0.001, end + 0.1);
-    source.start(start);
-    source.stop(end + 0.12);
-    this.voices.get(key)?.source.stop();
-    this.voices.set(key, { source, gain, referenceSessionId });
+
+    stopVoiceSources(this.voices.get(key));
+    this.voices.set(key, { source, extraSources, gain, referenceSessionId });
     source.addEventListener("ended", () => {
       if (this.voices.get(key)?.source === source) this.voices.delete(key);
     });
@@ -283,12 +318,8 @@ export class PlaybackEngine {
   stop(): void {
     this.referenceGeneration++;
     this.referenceSession = undefined;
-    for (const { source } of this.voices.values()) {
-      try {
-        source.stop();
-      } catch {
-        /* already stopped */
-      }
+    for (const voice of this.voices.values()) {
+      stopVoiceSources(voice);
     }
     this.voices.clear();
     this.pendingRelease.clear();
@@ -332,6 +363,162 @@ export class PlaybackEngine {
     return this.referenceSession ? 1 : 0;
   }
 }
+
+function stopVoiceSources(voice?: Voice, at?: number): void {
+  if (!voice) return;
+  const all = [voice.source, ...(voice.extraSources ?? [])];
+  for (const s of all) {
+    try {
+      if (at !== undefined) s.stop(at);
+      else s.stop();
+    } catch {
+      /* already stopped */
+    }
+  }
+}
+
+/**
+ * Expressive local WebAudio synthesis for non-harmonica studio instruments
+ * (kalimba plucked tine, melodica free-reed, Pontic lyra bowed string, keyboard piano).
+ */
+function buildSynthesizedVoice(
+  context: AudioContext,
+  masterGain: GainNode,
+  midi: number,
+  start: number,
+  family: Exclude<PlaybackVoiceFamily, "harmonica">,
+  end?: number,
+): { source: AudioScheduledSourceNode; extraSources?: AudioScheduledSourceNode[] } {
+  const freq = midiToFrequency(midi);
+  const canFilter = typeof context.createBiquadFilter === "function";
+
+  if (family === "kalimba") {
+    // Plucked spring-steel tine: warm fundamental + 2.756x free-bar metallic overtone + natural decay
+    const fundamental = context.createOscillator();
+    fundamental.type = "sine";
+    fundamental.frequency.value = freq;
+
+    const overtone = context.createOscillator();
+    overtone.type = "sine";
+    overtone.frequency.value = freq * 2.756;
+    const overtoneGain = context.createGain();
+    overtoneGain.gain.setValueAtTime(0.14, start);
+    overtoneGain.gain.exponentialRampToValueAtTime(0.001, start + 0.14);
+
+    if (canFilter) {
+      const body = context.createBiquadFilter();
+      body.type = "lowpass";
+      body.frequency.value = Math.min(4200, freq * 5);
+      fundamental.connect(body);
+      overtone.connect(overtoneGain);
+      overtoneGain.connect(body);
+      body.connect(masterGain);
+    } else {
+      fundamental.connect(masterGain);
+      overtone.connect(overtoneGain);
+      overtoneGain.connect(masterGain);
+    }
+
+    masterGain.gain.setValueAtTime(0.0001, start);
+    masterGain.gain.linearRampToValueAtTime(0.32, start + 0.006);
+    const decayEnd = end !== undefined ? Math.max(start + 0.45, end + 0.28) : start + 1.1;
+    masterGain.gain.exponentialRampToValueAtTime(0.001, decayEnd);
+    return { source: fundamental, extraSources: [overtone] };
+  }
+
+  if (family === "melodica") {
+    // Free-reed breath keyboard: gently detuned saw + triangle through warm reed filter
+    const reed1 = context.createOscillator();
+    reed1.type = "sawtooth";
+    reed1.frequency.value = freq;
+
+    const reed2 = context.createOscillator();
+    reed2.type = "triangle";
+    reed2.frequency.value = freq * 1.0025;
+
+    if (canFilter) {
+      const filter = context.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.value = Math.min(2400, Math.max(950, freq * 3.2));
+      filter.Q.value = 1.6;
+      reed1.connect(filter);
+      reed2.connect(filter);
+      filter.connect(masterGain);
+    } else {
+      reed1.connect(masterGain);
+      reed2.connect(masterGain);
+    }
+
+    masterGain.gain.setValueAtTime(0.0001, start);
+    masterGain.gain.linearRampToValueAtTime(0.17, start + 0.026);
+    if (end !== undefined) {
+      const releaseAt = Math.max(start + 0.03, end - 0.05);
+      masterGain.gain.setValueAtTime(0.17, releaseAt);
+      masterGain.gain.exponentialRampToValueAtTime(0.001, end + 0.09);
+    }
+    return { source: reed1, extraSources: [reed2] };
+  }
+
+  if (family === "pontic-lyra") {
+    // Bowed fretless string: sawtooth + resonant wooden body + subtle bow vibrato
+    const stringOsc = context.createOscillator();
+    stringOsc.type = "sawtooth";
+    stringOsc.frequency.value = freq;
+
+    const vibrato = context.createOscillator();
+    vibrato.type = "sine";
+    vibrato.frequency.value = 5.4;
+    const vibratoDepth = context.createGain();
+    vibratoDepth.gain.value = freq * 0.007;
+    vibrato.connect(vibratoDepth);
+    vibratoDepth.connect(stringOsc.frequency);
+
+    if (canFilter) {
+      const body = context.createBiquadFilter();
+      body.type = "bandpass";
+      body.frequency.value = Math.min(2000, Math.max(700, freq * 2.1));
+      body.Q.value = 1.4;
+      stringOsc.connect(body);
+      body.connect(masterGain);
+    } else {
+      stringOsc.connect(masterGain);
+    }
+
+    masterGain.gain.setValueAtTime(0.0001, start);
+    masterGain.gain.linearRampToValueAtTime(0.24, start + 0.055);
+    if (end !== undefined) {
+      const releaseAt = Math.max(start + 0.06, end - 0.06);
+      masterGain.gain.setValueAtTime(0.24, releaseAt);
+      masterGain.gain.exponentialRampToValueAtTime(0.001, end + 0.1);
+    }
+    return { source: stringOsc, extraSources: [vibrato] };
+  }
+
+  // MIDI Keyboard / Piano: crisp hammer attack + warm triangle/harmonic decay
+  const osc1 = context.createOscillator();
+  osc1.type = "triangle";
+  osc1.frequency.value = freq;
+  const osc2 = context.createOscillator();
+  osc2.type = "sine";
+  osc2.frequency.value = freq * 2;
+  const osc2Gain = context.createGain();
+  osc2Gain.gain.setValueAtTime(0.12, start);
+  osc2Gain.gain.exponentialRampToValueAtTime(0.001, start + 0.35);
+
+  osc1.connect(masterGain);
+  osc2.connect(osc2Gain);
+  osc2Gain.connect(masterGain);
+
+  masterGain.gain.setValueAtTime(0.0001, start);
+  masterGain.gain.linearRampToValueAtTime(0.26, start + 0.008);
+  if (end !== undefined) {
+    const releaseAt = Math.max(start + 0.02, end - 0.06);
+    masterGain.gain.exponentialRampToValueAtTime(0.12, releaseAt);
+    masterGain.gain.exponentialRampToValueAtTime(0.001, end + 0.12);
+  }
+  return { source: osc1, extraSources: [osc2] };
+}
+
 function nearestZone(zones: readonly SampleZone[], midi: number): SampleZone | undefined {
   return zones
     .filter((zone) => zone.buffer)

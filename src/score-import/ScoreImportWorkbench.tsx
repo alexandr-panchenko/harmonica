@@ -1,7 +1,7 @@
 import { Midi } from "@tonejs/midi";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { trainerUrl } from "../app/url";
-import { PlaybackEngine } from "../audio/PlaybackEngine";
+import { PlaybackEngine, type PlaybackVoiceFamily } from "../audio/PlaybackEngine";
 import { CanvasStudioBoard } from "../canvas-workbench/CanvasStudioBoard";
 import type { ScoreViewMode } from "../canvas-workbench/pianoRollCanvas";
 import { applyTheme, THEME_STORAGE_KEY } from "../design/theme";
@@ -150,7 +150,11 @@ export function ScoreImportWorkbench() {
   const historyRef = useRef<EditorCommandHistory | null>(null);
   const [, setRevisionTick] = useState(0);
 
-  const [instrumentId, setInstrumentId] = useState<PortableInstrumentId>("harmonica-c12");
+  const [activeInstrumentIds, setActiveInstrumentIds] = useState<PortableInstrumentId[]>([
+    "harmonica-c12",
+  ]);
+  const [playbackInstrumentId, setPlaybackInstrumentId] =
+    useState<PortableInstrumentId>("harmonica-c12");
   const [viewMode, setViewMode] = useState<ScoreViewMode>("staff");
   const [selection, setSelection] = useState<EditorSelectionState>({ selectedIds: [] });
 
@@ -226,11 +230,34 @@ export function ScoreImportWorkbench() {
 
   const arrangement = editorProject?.arrangement;
   const activeInstrument = useMemo(
-    () => getPortableInstrumentProfile(instrumentId),
-    [instrumentId],
+    () => getPortableInstrumentProfile(playbackInstrumentId),
+    [playbackInstrumentId],
   );
 
-  // Out-of-range events for the currently selected instrument
+  // Sync the PlaybackEngine timbre whenever the user selects a different playback instrument
+  useEffect(() => {
+    player.setVoiceFamily(activeInstrument.family);
+  }, [activeInstrument.family]);
+
+  const handleToggleInstrument = useCallback((id: PortableInstrumentId) => {
+    setActiveInstrumentIds((prev) => {
+      if (prev.includes(id)) {
+        if (prev.length <= 1) return prev;
+        const next = prev.filter((item) => item !== id);
+        setPlaybackInstrumentId((curr) => (curr === id ? (next[0] ?? "harmonica-c12") : curr));
+        return next;
+      }
+      setPlaybackInstrumentId(id);
+      return [...prev, id];
+    });
+  }, []);
+
+  const handleSelectPlaybackInstrument = useCallback((id: PortableInstrumentId) => {
+    setActiveInstrumentIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    setPlaybackInstrumentId(id);
+  }, []);
+
+  // Out-of-range events for the currently selected playback instrument
   const outOfRangeEventIds = useMemo(() => {
     const out = new Set<string>();
     if (!arrangement) return out;
@@ -346,9 +373,9 @@ export function ScoreImportWorkbench() {
     return () => cancelAnimationFrame(raf);
   }, [isPlaying, loopEnabled, startPlayback]);
 
-  const auditionNote = useCallback((midi: number) => {
+  const auditionNote = useCallback((midi: number, voiceFamily?: PlaybackVoiceFamily) => {
     const id = `canvas-preview-${midi}`;
-    void player.noteOn(id, midi);
+    void player.noteOn(id, midi, undefined, voiceFamily);
     window.setTimeout(() => player.noteOff(id), 260);
   }, []);
 
@@ -719,18 +746,19 @@ export function ScoreImportWorkbench() {
           </div>
         </div>
 
-        {/* Right: Instrument Picker, Undo/Redo, Zoom, Export */}
+        {/* Right: Playback Voice Picker, Undo/Redo, Zoom, Export */}
         <div className="studio-bar-group">
           <select
             aria-label="Active instrument"
+            title="Select playback instrument sound"
             data-testid="studio-instrument-select"
             className="studio-select studio-instrument-select"
-            value={instrumentId}
-            onChange={(e) => setInstrumentId(e.target.value)}
+            value={playbackInstrumentId}
+            onChange={(e) => handleSelectPlaybackInstrument(e.target.value)}
           >
             {PORTABLE_INSTRUMENTS.map((inst) => (
               <option key={inst.id} value={inst.id}>
-                {inst.shortName}
+                🔊 {inst.shortName}
               </option>
             ))}
           </select>
@@ -876,13 +904,16 @@ export function ScoreImportWorkbench() {
         {arrangement ? (
           <CanvasStudioBoard
             arrangement={arrangement}
-            instrumentId={instrumentId}
+            activeInstrumentIds={activeInstrumentIds}
+            playbackInstrumentId={playbackInstrumentId}
             viewMode={viewMode}
             selectedEventIds={selection.selectedIds}
             outOfRangeEventIds={outOfRangeEventIds}
             playheadBeat={playheadBeat}
             isPlaying={isPlaying}
             dark={isDark}
+            onToggleInstrument={handleToggleInstrument}
+            onSelectPlaybackInstrument={handleSelectPlaybackInstrument}
             onSelectEvent={(evId, shiftKey) => {
               setOpenMenu(null);
               setSelection((prev) =>

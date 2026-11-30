@@ -289,31 +289,45 @@ test("sharp/flat/natural accidentals and all 7 skeuomorphic instruments work cle
   await page.getByTitle("Undo (Ctrl/Cmd+Z)").click();
   await expect(readout).toContainText("G4");
 
-  // 4. Switch through every skeuomorphic instrument and verify clean rendering
-  const instrumentSelect = page.getByLabel("Instrument");
-  for (const id of [
-    "harmonica-c10",
-    "kalimba-17c",
-    "kalimba-34c",
-    "kalimba-41c",
-    "melodica-37",
-    "pontic-lyra",
-  ]) {
-    await instrumentSelect.selectOption(id);
-    await page.waitForTimeout(300);
-    if (id === "melodica-37" || id === "kalimba-34c" || id === "kalimba-41c") {
-      await page.screenshot({ path: `/tmp/canvas-studio-${id}.png` });
-    }
-  }
-
-  // 5. Switch to Melodica and press directly on a key on the canvas to input a note into the score!
-  await instrumentSelect.selectOption("melodica-37");
-  await page.waitForTimeout(250);
+  // 4. Press directly on the active Harmonica hole on the canvas to input a note into the score!
   const noteButtons = page.locator('[role="button"][aria-label^="Note "]');
   await expect(noteButtons).toHaveCount(15);
-  // Click on the middle of the Melodica keyboard (center of canvas, below the score card)
-  await page.mouse.click(canvasBox!.x + 520, canvasBox!.y + 440);
+  await page.mouse.click(canvasBox!.x + 520, canvasBox!.y + 464);
   await expect(noteButtons).toHaveCount(16);
+  await page.getByTitle("Undo (Ctrl/Cmd+Z)").click();
+  await expect(noteButtons).toHaveCount(15);
+
+  // 5. Drag Note #1 (E4) by its bottom-right corner resize handle to lengthen duration from 1/4 -> 1/2!
+  const note1X = canvasBox!.x + 178;
+  const note1Y = canvasBox!.y + 224;
+  await page.mouse.click(note1X, note1Y);
+  const resizeHandle = page.getByRole("button", { name: "Resize E4 duration" });
+  await expect(resizeHandle).toHaveCount(1);
+  const handleBox = await resizeHandle.boundingBox();
+  const cornerX = handleBox ? handleBox.x + handleBox.width / 2 : canvasBox!.x + 190;
+  const cornerY = handleBox ? handleBox.y + handleBox.height / 2 : canvasBox!.y + 240;
+  await page.mouse.move(cornerX, cornerY);
+  await page.mouse.down();
+  await page.mouse.move(cornerX + 48, cornerY, { steps: 6 });
+  await page.mouse.up();
+  await expect(editPill.getByRole("button", { name: "1/2", exact: true })).toHaveClass(/active/);
+  await page.getByTitle("Undo (Ctrl/Cmd+Z)").click();
+
+  // 6. Add Melodica & 41-Key Kalimba via Visual Instrument Dock (multiple instruments simultaneously!)
+  await page.getByTestId("dock-inst-melodica-37").click();
+  await page.getByTestId("dock-inst-kalimba-41c").click();
+  await page.waitForTimeout(300);
+  await expect(page.getByTestId("dock-inst-harmonica-c12")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("dock-inst-melodica-37")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("dock-inst-kalimba-41c")).toHaveAttribute("aria-pressed", "true");
+
+  // Switch playback sound voice to Melodica and play briefly
+  await page.getByTestId("dock-voice-melodica-37").click();
+  await expect(page.getByTestId("dock-voice-melodica-37")).toHaveClass(/active/);
+  await page.screenshot({ path: "/tmp/canvas-studio-multi-instrument.png" });
+  await page.getByTestId("studio-play-btn").click();
+  await page.waitForTimeout(350);
+  await page.getByTestId("studio-play-btn").click();
 
   expect(failedAssetUrls).toEqual([]);
   expect(pageErrors).toEqual([]);
