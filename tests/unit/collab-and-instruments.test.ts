@@ -126,7 +126,9 @@ describe("Layer 2: ml-collab-codec <project> tagged artifact & OT rebase", () =>
 
 describe("Multi-Instrument Physical Profiles & @canvas-ir/toolkit Scene", () => {
   test("provides physical layouts for 12/10-hole Harmonica, 17-tine Kalimba, Melodica, MIDI Keyboard, and fretless Pontic Lyra", () => {
-    expect(PORTABLE_INSTRUMENTS.length).toBe(6);
+    expect(PORTABLE_INSTRUMENTS.length).toBe(8);
+    expect(getPortableInstrumentProfile("kalimba-34c").allPlacements().length).toBe(34);
+    expect(getPortableInstrumentProfile("kalimba-41c").allPlacements().length).toBe(41);
 
     const kalimba = getPortableInstrumentProfile("kalimba-17c");
     expect(kalimba.family).toBe("kalimba");
