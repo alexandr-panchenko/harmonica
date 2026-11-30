@@ -231,6 +231,75 @@ export class PlaybackEngine {
     );
     return session;
   }
+  async startMultiPartPlayback(
+    parts: readonly {
+      readonly id: string;
+      readonly melody: Melody;
+      readonly voiceFamily: PlaybackVoiceFamily;
+    }[],
+    requestedStartBeat = 0,
+    tempoScale = 1,
+    countInBeats = 0,
+  ): Promise<ReferencePlaybackSession | undefined> {
+    this.stopReferencePlayback();
+    if (parts.length === 0) return undefined;
+    const request = ++this.referenceGeneration,
+      context = await this.ready();
+    if (parts.some((p) => p.voiceFamily === "harmonica")) {
+      try {
+        await this.preload();
+      } catch {
+        /* explicit degraded fallback below */
+      }
+    }
+    if (request !== this.referenceGeneration) return undefined;
+    const endBeat = parts.reduce(
+      (maxEnd, part) =>
+        part.melody.events.reduce(
+          (end, event) => Math.max(end, event.startBeat + event.durationBeats),
+          maxEnd,
+        ),
+      0,
+    );
+    const tempoQpm = parts[0]!.melody.tempoQpm;
+    const startedAtBeat =
+      requestedStartBeat >= endBeat - 0.001
+        ? 0
+        : Math.max(0, Math.min(requestedStartBeat, endBeat));
+    const beatSec = 60 / (tempoQpm * tempoScale),
+      startedAtAudioTime = context.currentTime + 0.06 + countInBeats * beatSec;
+    const session = new ReferencePlaybackSession({
+      id: request,
+      startedAtAudioTime,
+      startedAtBeat,
+      endBeat,
+      tempoQpm: tempoQpm * tempoScale,
+    });
+    this.referenceSession = session;
+    for (const part of parts) {
+      for (const event of part.melody.events) {
+        const eventEnd = event.startBeat + event.durationBeats;
+        if (event.kind !== "note" || event.midi === undefined || eventEnd <= startedAtBeat) {
+          continue;
+        }
+        const voiceStart =
+          startedAtAudioTime + Math.max(0, event.startBeat - startedAtBeat) * beatSec;
+        const voiceEnd = startedAtAudioTime + (eventEnd - startedAtBeat) * beatSec;
+        this.scheduleVoice(
+          `reference-${request}-${part.id}-${event.id}`,
+          event.midi,
+          voiceStart,
+          voiceEnd,
+          request,
+          part.voiceFamily,
+        );
+      }
+    }
+    this.guard.blockFor(
+      (startedAtAudioTime - context.currentTime + (endBeat - startedAtBeat) * beatSec) * 1000,
+    );
+    return session;
+  }
   referenceSnapshot(): {
     status: "idle" | "playing" | "complete";
     positionBeat: number;
@@ -264,6 +333,7 @@ export class PlaybackEngine {
     start: number,
     end: number,
     referenceSessionId?: number,
+    voiceFamily: PlaybackVoiceFamily = this.voiceFamily,
   ): void {
     const context = this.context!;
     const gain = context.createGain();
@@ -271,7 +341,7 @@ export class PlaybackEngine {
     let source: AudioScheduledSourceNode;
     let extraSources: AudioScheduledSourceNode[] | undefined;
 
-    if (this.voiceFamily === "harmonica") {
+    if (voiceFamily === "harmonica") {
       gain.gain.setValueAtTime(0, start);
       gain.gain.linearRampToValueAtTime(0.22, start + 0.035);
       const zone = nearestZone(this.zones, midi);
@@ -297,10 +367,10 @@ export class PlaybackEngine {
       source.start(start);
       source.stop(end + 0.12);
     } else {
-      const synth = buildSynthesizedVoice(context, gain, midi, start, this.voiceFamily, end);
+      const synth = buildSynthesizedVoice(context, gain, midi, start, voiceFamily, end);
       source = synth.source;
       extraSources = synth.extraSources;
-      const stopTime = end + (this.voiceFamily === "kalimba" ? 0.35 : 0.14);
+      const stopTime = end + (voiceFamily === "kalimba" ? 0.35 : 0.14);
       source.start(start);
       source.stop(stopTime);
       extraSources?.forEach((s) => {

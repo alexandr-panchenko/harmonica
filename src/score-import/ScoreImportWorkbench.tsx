@@ -2,7 +2,7 @@ import { Midi } from "@tonejs/midi";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { trainerUrl } from "../app/url";
 import { PlaybackEngine, type PlaybackVoiceFamily } from "../audio/PlaybackEngine";
-import { CanvasStudioBoard } from "../canvas-workbench/CanvasStudioBoard";
+import { CanvasStudioBoard, type StudioScorePartView } from "../canvas-workbench/CanvasStudioBoard";
 import type { ScoreViewMode } from "../canvas-workbench/pianoRollCanvas";
 import { applyTheme, THEME_STORAGE_KEY } from "../design/theme";
 import {
@@ -10,6 +10,7 @@ import {
   getPortableInstrumentProfile,
   type PortableInstrumentId,
 } from "../instruments/instrumentProfiles";
+import type { WrittenPitch } from "../music/melody";
 import {
   EditorCommandHistory,
   createEditableArrangementFromCandidate,
@@ -44,6 +45,17 @@ interface StarterMelodySpec {
   readonly tempoQpm: number;
   readonly notes: readonly { readonly midi: number; readonly beats: number }[];
 }
+
+interface StudioPart {
+  readonly id: string;
+  readonly label: string;
+  readonly color: string;
+  readonly instrumentId: PortableInstrumentId;
+  readonly muted: boolean;
+  readonly project: EditableArrangementProject;
+}
+
+const PART_COLORS = ["#1b5293", "#15803d", "#b45309", "#7c3aed", "#be123c"] as const;
 
 const STARTER_MELODIES: readonly StarterMelodySpec[] = [
   {
@@ -146,8 +158,10 @@ const player = new PlaybackEngine();
 export function ScoreImportWorkbench() {
   const [project, setProject] = useState<Project>();
   const [selectedCandidateId, setSelectedCandidateId] = useState("");
-  const [editorProject, setEditorProject] = useState<EditableArrangementProject>();
-  const historyRef = useRef<EditorCommandHistory | null>(null);
+  const [parts, setParts] = useState<StudioPart[]>([]);
+  const [activePartId, setActivePartId] = useState<string>("part-1");
+  const historiesRef = useRef<Map<string, EditorCommandHistory>>(new Map());
+  const nextPartSeqRef = useRef(2);
   const [, setRevisionTick] = useState(0);
 
   const [activeInstrumentIds, setActiveInstrumentIds] = useState<PortableInstrumentId[]>([
@@ -176,6 +190,8 @@ export function ScoreImportWorkbench() {
   );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const playbackInstrumentIdRef = useRef<PortableInstrumentId>(playbackInstrumentId);
+  playbackInstrumentIdRef.current = playbackInstrumentId;
 
   // Track theme attribute changes so canvas engraving stays in sync with light/dark theme
   useEffect(() => {
@@ -206,8 +222,22 @@ export function ScoreImportWorkbench() {
       setSelectedCandidateId(cand?.id ?? "");
       if (!cand) return;
       const editable = createEditableArrangementFromCandidate(imported, cand.id);
-      historyRef.current = new EditorCommandHistory(editable);
-      setEditorProject(editable);
+      const partId = "part-1";
+      const nextMap = new Map<string, EditorCommandHistory>();
+      nextMap.set(partId, new EditorCommandHistory(editable));
+      historiesRef.current = nextMap;
+      nextPartSeqRef.current = 2;
+      setParts([
+        {
+          id: partId,
+          label: "Part 1",
+          color: PART_COLORS[0],
+          instrumentId: playbackInstrumentIdRef.current,
+          muted: false,
+          project: editable,
+        },
+      ]);
+      setActivePartId(partId);
       const firstEv = editable.arrangement.events[0];
       setSelection(firstEv ? selectSingleEvent(firstEv.id) : { selectedIds: [] });
       setRevisionTick((t) => t + 1);
@@ -228,7 +258,27 @@ export function ScoreImportWorkbench() {
     };
   }, [loadEditableProject]);
 
+  const activePart = useMemo(
+    () => parts.find((p) => p.id === activePartId) ?? parts[0],
+    [parts, activePartId],
+  );
+  const editorProject = activePart?.project;
   const arrangement = editorProject?.arrangement;
+  const activeHistory = activePart ? historiesRef.current.get(activePart.id) : undefined;
+
+  const partViews = useMemo<StudioScorePartView[]>(
+    () =>
+      parts.map((p) => ({
+        id: p.id,
+        label: p.label,
+        color: p.color,
+        instrumentId: p.instrumentId,
+        muted: p.muted,
+        arrangement: p.project.arrangement,
+      })),
+    [parts],
+  );
+
   const activeInstrument = useMemo(
     () => getPortableInstrumentProfile(playbackInstrumentId),
     [playbackInstrumentId],
@@ -252,10 +302,124 @@ export function ScoreImportWorkbench() {
     });
   }, []);
 
-  const handleSelectPlaybackInstrument = useCallback((id: PortableInstrumentId) => {
-    setActiveInstrumentIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
-    setPlaybackInstrumentId(id);
+  const handleSelectPlaybackInstrument = useCallback(
+    (id: PortableInstrumentId) => {
+      setActiveInstrumentIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+      setPlaybackInstrumentId(id);
+      setParts((prev) => prev.map((p) => (p.id === activePartId ? { ...p, instrumentId: id } : p)));
+    },
+    [activePartId],
+  );
+
+  const handleSelectPart = useCallback(
+    (partId: string) => {
+      const target = parts.find((p) => p.id === partId);
+      if (!target) return;
+      setActivePartId(target.id);
+      setPlaybackInstrumentId(target.instrumentId);
+      setActiveInstrumentIds((prev) =>
+        prev.includes(target.instrumentId) ? prev : [...prev, target.instrumentId],
+      );
+      const firstEv = target.project.arrangement.events[0];
+      setSelection(firstEv ? selectSingleEvent(firstEv.id) : { selectedIds: [] });
+    },
+    [parts],
+  );
+
+  const handleBindInstrumentToPart = useCallback(
+    (partId: string, instrumentId: PortableInstrumentId) => {
+      setParts((prev) => prev.map((p) => (p.id === partId ? { ...p, instrumentId } : p)));
+      setActiveInstrumentIds((prev) =>
+        prev.includes(instrumentId) ? prev : [...prev, instrumentId],
+      );
+      if (partId === activePartId) {
+        setPlaybackInstrumentId(instrumentId);
+      }
+    },
+    [activePartId],
+  );
+
+  const handleTogglePartMute = useCallback((partId: string) => {
+    setParts((prev) => prev.map((p) => (p.id === partId ? { ...p, muted: !p.muted } : p)));
   }, []);
+
+  const handleAddPart = useCallback(async () => {
+    stopPlayback();
+    const seq = nextPartSeqRef.current++;
+    const usedInstruments = new Set(parts.map((p) => p.instrumentId));
+    const preferredOrder: PortableInstrumentId[] = [
+      "melodica-37",
+      "kalimba-41c",
+      "kalimba-34c",
+      "pontic-lyra",
+      "harmonica-c10",
+      "kalimba-17c",
+      "midi-keyboard",
+      "harmonica-c12",
+    ];
+    const nextInstrument = preferredOrder.find((id) => !usedInstruments.has(id)) ?? "melodica-37";
+    const tempoQpm = arrangement?.tempoQpm ?? 108;
+
+    const companionSpec: StarterMelodySpec = {
+      id: `part-${seq}`,
+      label: `Part ${seq}`,
+      tempoQpm,
+      notes: [
+        { midi: 60, beats: 2 },
+        { midi: 55, beats: 2 },
+        { midi: 57, beats: 2 },
+        { midi: 52, beats: 2 },
+        { midi: 53, beats: 2 },
+        { midi: 60, beats: 2 },
+        { midi: 55, beats: 4 },
+      ],
+    };
+    const starter = await buildStarterProject(companionSpec);
+    const cand = starter.candidates[0];
+    if (!cand) return;
+    const editable = createEditableArrangementFromCandidate(starter, cand.id);
+    const newId = `part-${seq}`;
+    historiesRef.current.set(newId, new EditorCommandHistory(editable));
+    const color = PART_COLORS[(seq - 1) % PART_COLORS.length]!;
+    const newPart: StudioPart = {
+      id: newId,
+      label: `Part ${seq}`,
+      color,
+      instrumentId: nextInstrument,
+      muted: false,
+      project: editable,
+    };
+    setParts((prev) => [...prev, newPart]);
+    setActiveInstrumentIds((prev) =>
+      prev.includes(nextInstrument) ? prev : [...prev, nextInstrument],
+    );
+    setActivePartId(newId);
+    setPlaybackInstrumentId(nextInstrument);
+    const firstEv = editable.arrangement.events[0];
+    setSelection(firstEv ? selectSingleEvent(firstEv.id) : { selectedIds: [] });
+    setRevisionTick((t) => t + 1);
+    setStatusMessage(
+      `Added ${newPart.label} (${getPortableInstrumentProfile(nextInstrument).shortName})`,
+    );
+  }, [arrangement?.tempoQpm, parts, stopPlayback]);
+
+  const handleRemovePart = useCallback(
+    (partId: string) => {
+      if (parts.length <= 1) return;
+      stopPlayback();
+      historiesRef.current.delete(partId);
+      const remaining = parts.filter((p) => p.id !== partId);
+      setParts(remaining);
+      if (partId === activePartId && remaining[0]) {
+        setActivePartId(remaining[0].id);
+        setPlaybackInstrumentId(remaining[0].instrumentId);
+        const firstEv = remaining[0].project.arrangement.events[0];
+        setSelection(firstEv ? selectSingleEvent(firstEv.id) : { selectedIds: [] });
+      }
+      setRevisionTick((t) => t + 1);
+    },
+    [activePartId, parts, stopPlayback],
+  );
 
   // Out-of-range events for the currently selected playback instrument
   const outOfRangeEventIds = useMemo(() => {
@@ -272,12 +436,36 @@ export function ScoreImportWorkbench() {
   }, [arrangement, activeInstrument]);
 
   const executeCommand = useCallback(
-    (command: EditCommand) => {
-      if (!historyRef.current) return;
+    (command: EditCommand, targetPartId?: string) => {
+      const pid = targetPartId ?? activePartId;
+      const hist = historiesRef.current.get(pid);
+      if (!hist) return;
       stopPlayback();
-      const prevIds = new Set(historyRef.current.project.arrangement.events.map((ev) => ev.id));
-      const result = historyRef.current.execute(command);
-      setEditorProject(result.project);
+      const prevIds = new Set(hist.project.arrangement.events.map((ev) => ev.id));
+      const result = hist.execute(command);
+
+      // Keep tempo synchronized across all parts when user adjusts BPM
+      const syncTempo =
+        command.type === "set-metadata" && command.tempoQpm !== undefined
+          ? command.tempoQpm
+          : undefined;
+
+      setParts((prev) =>
+        prev.map((part) => {
+          if (part.id === pid) {
+            return { ...part, project: result.project };
+          }
+          if (syncTempo !== undefined) {
+            const otherHist = historiesRef.current.get(part.id);
+            if (otherHist) {
+              const synced = otherHist.execute({ type: "set-metadata", tempoQpm: syncTempo });
+              return { ...part, project: synced.project };
+            }
+          }
+          return part;
+        }),
+      );
+
       if (command.type === "insert-event") {
         const inserted = result.project.arrangement.events.find((ev) => !prevIds.has(ev.id));
         if (inserted) {
@@ -289,26 +477,28 @@ export function ScoreImportWorkbench() {
       setSelection((prev) => syncSelectionAfterEdit(prev, result.project.arrangement.events));
       setRevisionTick((t) => t + 1);
     },
-    [stopPlayback],
+    [activePartId, stopPlayback],
   );
 
   const handleUndo = useCallback(() => {
-    if (!historyRef.current?.canUndo) return;
+    const hist = historiesRef.current.get(activePartId);
+    if (!hist?.canUndo) return;
     stopPlayback();
-    const next = historyRef.current.undo();
-    setEditorProject(next);
+    const next = hist.undo();
+    setParts((prev) => prev.map((p) => (p.id === activePartId ? { ...p, project: next } : p)));
     setSelection((prev) => syncSelectionAfterEdit(prev, next.arrangement.events));
     setRevisionTick((t) => t + 1);
-  }, [stopPlayback]);
+  }, [activePartId, stopPlayback]);
 
   const handleRedo = useCallback(() => {
-    if (!historyRef.current?.canRedo) return;
+    const hist = historiesRef.current.get(activePartId);
+    if (!hist?.canRedo) return;
     stopPlayback();
-    const next = historyRef.current.redo();
-    setEditorProject(next);
+    const next = hist.redo();
+    setParts((prev) => prev.map((p) => (p.id === activePartId ? { ...p, project: next } : p)));
     setSelection((prev) => syncSelectionAfterEdit(prev, next.arrangement.events));
     setRevisionTick((t) => t + 1);
-  }, [stopPlayback]);
+  }, [activePartId, stopPlayback]);
 
   const startPlayback = useCallback(
     (mode: "all" | "selection") => {
@@ -316,26 +506,49 @@ export function ScoreImportWorkbench() {
       player.stopReferencePlayback();
       playModeRef.current = mode;
 
-      const selectedFirst = arrangement.events.find((e) => e.id === selection.selectedIds[0]);
-      const fromEvent =
-        mode === "selection" && selectedFirst ? selectedFirst : arrangement.events[0];
-      const startOffsetBeat = fromEvent ? fromEvent.startTick / CANONICAL_PPQ : 0;
-      playStartOffsetBeat.current = startOffsetBeat;
+      if (mode === "selection") {
+        const selectedFirst = arrangement.events.find((e) => e.id === selection.selectedIds[0]);
+        const fromEvent = selectedFirst ?? arrangement.events[0];
+        const startOffsetBeat = fromEvent ? fromEvent.startTick / CANONICAL_PPQ : 0;
+        playStartOffsetBeat.current = startOffsetBeat;
 
-      const melody =
-        mode === "selection"
-          ? editableArrangementToMelody(
-              arrangement,
-              selectedFirst?.id,
-              selection.selectedIds.length > 1 ? selection.selectedIds : undefined,
-            )
-          : editableArrangementToMelody(arrangement);
+        const melody = editableArrangementToMelody(
+          arrangement,
+          selectedFirst?.id,
+          selection.selectedIds.length > 1 ? selection.selectedIds : undefined,
+        );
+        player.setVoiceFamily(activeInstrument.family);
+        playbackPendingRef.current = true;
+        setIsPlaying(true);
+        setPlayheadBeat(startOffsetBeat);
 
+        void player.startReferencePlayback(melody, 0).then((session) => {
+          playbackPendingRef.current = false;
+          if (!session) {
+            setIsPlaying(false);
+            setPlayheadBeat(undefined);
+          }
+        });
+        return;
+      }
+
+      // Multi-instrument synchronized playback across all unmuted parts
+      const unmutedParts = parts.filter((p) => !p.muted && p.project.arrangement.events.length > 0);
+      const playableParts = unmutedParts.length > 0 ? unmutedParts : activePart ? [activePart] : [];
+      if (playableParts.length === 0) return;
+
+      playStartOffsetBeat.current = 0;
       playbackPendingRef.current = true;
       setIsPlaying(true);
-      setPlayheadBeat(startOffsetBeat);
+      setPlayheadBeat(0);
 
-      void player.startReferencePlayback(melody, 0).then((session) => {
+      const multiPayload = playableParts.map((p) => ({
+        id: p.id,
+        melody: editableArrangementToMelody(p.project.arrangement),
+        voiceFamily: getPortableInstrumentProfile(p.instrumentId).family,
+      }));
+
+      void player.startMultiPartPlayback(multiPayload, 0).then((session) => {
         playbackPendingRef.current = false;
         if (!session) {
           setIsPlaying(false);
@@ -343,7 +556,7 @@ export function ScoreImportWorkbench() {
         }
       });
     },
-    [arrangement, selection.selectedIds],
+    [activeInstrument.family, activePart, arrangement, parts, selection.selectedIds],
   );
 
   // 60fps audio-clock playhead loop driving both engraved score and live instrument visualization
@@ -378,6 +591,39 @@ export function ScoreImportWorkbench() {
     void player.noteOn(id, midi, undefined, voiceFamily);
     window.setTimeout(() => player.noteOff(id), 260);
   }, []);
+
+  const handleInputFromInstrument = useCallback(
+    (
+      instId: PortableInstrumentId,
+      midi: number,
+      writtenPitch: WrittenPitch,
+      voiceFamily: PlaybackVoiceFamily,
+    ) => {
+      auditionNote(midi, voiceFamily);
+      const tiedPart = parts.find((p) => p.instrumentId === instId) ?? activePart;
+      if (!tiedPart) return;
+      if (tiedPart.id !== activePartId) {
+        setActivePartId(tiedPart.id);
+        setPlaybackInstrumentId(tiedPart.instrumentId);
+      }
+      const events = tiedPart.project.arrangement.events;
+      const targetEventId =
+        tiedPart.id === activePartId ? selection.selectedIds[0] : events[events.length - 1]?.id;
+      executeCommand(
+        {
+          type: "insert-event",
+          placement: "after",
+          targetEventId,
+          kind: "note",
+          midi,
+          writtenPitch,
+          durationTick: CANONICAL_PPQ,
+        },
+        tiedPart.id,
+      );
+    },
+    [activePart, activePartId, auditionNote, executeCommand, parts, selection.selectedIds],
+  );
 
   // Keyboard shortcuts directly on the canvas
   useEffect(() => {
@@ -521,8 +767,22 @@ export function ScoreImportWorkbench() {
           stopPlayback();
           setProject(parsed.sourceProject);
           setSelectedCandidateId(parsed.sourceCandidateId);
-          historyRef.current = new EditorCommandHistory(parsed);
-          setEditorProject(parsed);
+          const partId = "part-1";
+          const nextMap = new Map<string, EditorCommandHistory>();
+          nextMap.set(partId, new EditorCommandHistory(parsed));
+          historiesRef.current = nextMap;
+          nextPartSeqRef.current = 2;
+          setParts([
+            {
+              id: partId,
+              label: "Part 1",
+              color: PART_COLORS[0],
+              instrumentId: playbackInstrumentIdRef.current,
+              muted: false,
+              project: parsed,
+            },
+          ]);
+          setActivePartId(partId);
           const firstEv = parsed.arrangement.events[0];
           setSelection(firstEv ? selectSingleEvent(firstEv.id) : { selectedIds: [] });
           setRevisionTick((t) => t + 1);
@@ -766,7 +1026,7 @@ export function ScoreImportWorkbench() {
           <button
             type="button"
             title="Undo (Ctrl/Cmd+Z)"
-            disabled={!historyRef.current?.canUndo}
+            disabled={!activeHistory?.canUndo}
             onClick={handleUndo}
           >
             ↶
@@ -774,7 +1034,7 @@ export function ScoreImportWorkbench() {
           <button
             type="button"
             title="Redo (Ctrl/Cmd+Shift+Z)"
-            disabled={!historyRef.current?.canRedo}
+            disabled={!activeHistory?.canRedo}
             onClick={handleRedo}
           >
             ↷
@@ -878,6 +1138,91 @@ export function ScoreImportWorkbench() {
         </div>
       </header>
 
+      {/* Compact Multi-Instrument Score Parts Bar */}
+      {parts.length > 0 && (
+        <div
+          className="studio-parts-bar"
+          role="region"
+          aria-label="Score parts and instrument bindings"
+          data-testid="studio-parts-bar"
+        >
+          <span className="studio-parts-bar-label">Parts</span>
+          <div className="studio-parts-list">
+            {parts.map((part) => {
+              const isSelected = part.id === (activePart?.id ?? activePartId);
+              return (
+                <div
+                  key={part.id}
+                  className={`studio-part-chip ${isSelected ? "active" : ""} ${
+                    part.muted ? "muted" : ""
+                  }`}
+                  data-testid={`studio-part-chip-${part.id}`}
+                >
+                  <button
+                    type="button"
+                    className="studio-part-select-btn"
+                    data-testid={`studio-part-tab-${part.id}`}
+                    aria-pressed={isSelected}
+                    onClick={() => handleSelectPart(part.id)}
+                  >
+                    <span
+                      className="studio-part-dot"
+                      style={{ backgroundColor: part.color }}
+                      aria-hidden="true"
+                    />
+                    <span className="studio-part-name">{part.label}</span>
+                  </button>
+                  <select
+                    aria-label={`${part.label} instrument`}
+                    data-testid={`studio-part-instrument-${part.id}`}
+                    className="studio-part-inst-select"
+                    value={part.instrumentId}
+                    onChange={(e) => handleBindInstrumentToPart(part.id, e.target.value)}
+                  >
+                    {PORTABLE_INSTRUMENTS.map((inst) => (
+                      <option key={inst.id} value={inst.id}>
+                        {inst.shortName}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className={`studio-part-icon-btn ${part.muted ? "muted" : ""}`}
+                    data-testid={`studio-part-mute-${part.id}`}
+                    aria-label={part.muted ? `Unmute ${part.label}` : `Mute ${part.label}`}
+                    title={part.muted ? `Unmute ${part.label}` : `Mute ${part.label}`}
+                    aria-pressed={part.muted}
+                    onClick={() => handleTogglePartMute(part.id)}
+                  >
+                    {part.muted ? "🔇" : "🔊"}
+                  </button>
+                  {parts.length > 1 && (
+                    <button
+                      type="button"
+                      className="studio-part-icon-btn studio-part-remove-btn"
+                      data-testid={`studio-part-remove-${part.id}`}
+                      aria-label={`Remove ${part.label}`}
+                      title={`Remove ${part.label}`}
+                      onClick={() => handleRemovePart(part.id)}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              className="studio-add-part-btn"
+              data-testid="studio-add-part-btn"
+              onClick={() => void handleAddPart()}
+            >
+              + Add Part
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Lightweight toast for import errors or status */}
       {(errorMessage || statusMessage) && (
         <div
@@ -904,6 +1249,8 @@ export function ScoreImportWorkbench() {
         {arrangement ? (
           <CanvasStudioBoard
             arrangement={arrangement}
+            parts={partViews}
+            activePartId={activePart?.id ?? activePartId}
             activeInstrumentIds={activeInstrumentIds}
             playbackInstrumentId={playbackInstrumentId}
             viewMode={viewMode}
@@ -924,6 +1271,7 @@ export function ScoreImportWorkbench() {
             }}
             onExecuteCommand={executeCommand}
             onAuditionNote={auditionNote}
+            onInputFromInstrument={handleInputFromInstrument}
           />
         ) : (
           <div className="canvas-studio-loading">Loading Canvas Studio…</div>

@@ -348,6 +348,59 @@ test("sharp/flat/natural accidentals and all 7 skeuomorphic instruments work cle
   expect(pageErrors).toEqual([]);
 });
 
+test("multi-instrument score parts tie instruments to parts and play in sync", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "desktop multi-part score test");
+  const pageErrors: string[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+
+  await page.goto("tools/score-import/");
+  await expect(page.getByTestId("canvas-ir-board")).toBeVisible();
+  await expect(page.getByTestId("studio-parts-bar")).toBeVisible();
+
+  // Part 1 is active and tied to 12-Hole Harmonica by default
+  await expect(page.getByTestId("studio-part-tab-part-1")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("studio-part-instrument-part-1")).toHaveValue("harmonica-c12");
+
+  // Add Part 2 -> automatically ties to Melodica, activates Melodica on canvas, switches active part
+  await page.getByTestId("studio-add-part-btn").click();
+  await expect(page.getByTestId("studio-part-tab-part-2")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("studio-part-instrument-part-2")).toHaveValue("melodica-37");
+  await expect(page.getByTestId("dock-inst-harmonica-c12")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("dock-inst-melodica-37")).toHaveAttribute("aria-pressed", "true");
+
+  // Re-bind Part 2 to 41-Key Kalimba -> activates 41-Key Kalimba on canvas & updates playback voice
+  await page.getByTestId("studio-part-instrument-part-2").selectOption("kalimba-41c");
+  await expect(page.getByTestId("studio-instrument-select")).toHaveValue("kalimba-41c");
+  await expect(page.getByTestId("dock-inst-kalimba-41c")).toHaveAttribute("aria-pressed", "true");
+
+  // Switch back to Part 1 -> playback instrument syncs back to Part 1's Harmonica
+  await page.getByTestId("studio-part-tab-part-1").click();
+  await expect(page.getByTestId("studio-part-tab-part-1")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("studio-instrument-select")).toHaveValue("harmonica-c12");
+
+  // Mute and unmute Part 2
+  const muteBtn = page.getByTestId("studio-part-mute-part-2");
+  await muteBtn.click();
+  await expect(muteBtn).toHaveAttribute("aria-pressed", "true");
+  await muteBtn.click();
+  await expect(muteBtn).toHaveAttribute("aria-pressed", "false");
+
+  // Play all unmuted parts together in sync, capture screenshot, then stop cleanly
+  await page.getByTestId("studio-play-btn").click();
+  await page.waitForTimeout(450);
+  await page.screenshot({ path: "/tmp/canvas-studio-multi-part.png" });
+  await page.getByTestId("studio-play-btn").click();
+
+  // Remove Part 2 cleanly
+  await page.getByTestId("studio-part-remove-part-2").click();
+  await expect(page.getByTestId("studio-part-chip-part-2")).toHaveCount(0);
+  await expect(page.getByTestId("studio-part-tab-part-1")).toHaveAttribute("aria-pressed", "true");
+
+  expect(pageErrors).toEqual([]);
+});
+
 test("phone Canvas Studio keeps viewport overflow-free and floating edit pill usable", async ({
   page,
 }, testInfo) => {
