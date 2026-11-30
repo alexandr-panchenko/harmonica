@@ -2,15 +2,18 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { RecordingContext } from "canvas-ir";
 import { fillFitted, fixedTheme, snapControls, snapSettings } from "@canvas-ir/toolkit";
 import { BoardStage, useBoard } from "@canvas-ir/toolkit/react";
+import type { PlaybackVoiceFamily } from "../audio/PlaybackEngine";
 import { useWebMidi } from "../audio/useWebMidi";
 import { drawPortableInstrumentToCanvasIr } from "../instruments/instrumentCanvasRenderer";
 import {
+  PORTABLE_INSTRUMENTS,
   getPortableInstrumentProfile,
   getPrimaryInstrumentPlacement,
   type PortableInstrumentId,
 } from "../instruments/instrumentProfiles";
 import {
   SKEUOMORPHIC_ASSETS,
+  computeInstrumentPillControls,
   computeSkeuomorphicHitZones,
   drawSkeuomorphicInstrumentToCanvasIr,
   getSkeuomorphicAssetSpec,
@@ -61,16 +64,19 @@ import {
 
 export interface CanvasStudioBoardProps {
   readonly arrangement: EditableArrangement;
-  readonly instrumentId: PortableInstrumentId;
+  readonly activeInstrumentIds: readonly PortableInstrumentId[];
+  readonly playbackInstrumentId: PortableInstrumentId;
   readonly viewMode: ScoreViewMode;
   readonly selectedEventIds: readonly string[];
   readonly outOfRangeEventIds: ReadonlySet<string>;
   readonly playheadBeat: number | undefined;
   readonly isPlaying: boolean;
   readonly dark: boolean;
+  readonly onToggleInstrument: (instrumentId: PortableInstrumentId) => void;
+  readonly onSelectPlaybackInstrument: (instrumentId: PortableInstrumentId) => void;
   readonly onSelectEvent: (eventId: string, shiftKey: boolean) => void;
   readonly onExecuteCommand: (command: EditCommand) => void;
-  readonly onAuditionNote: (midi: number) => void;
+  readonly onAuditionNote: (midi: number, voiceFamily?: PlaybackVoiceFamily) => void;
   readonly onWebMidiStatusChange?: (info: {
     status: string;
     deviceCount: number;
@@ -126,15 +132,32 @@ function applyAccidentalToNaturalMidi(
   return { midi: midiFromWrittenPitch(writtenPitch), writtenPitch };
 }
 
+interface TaggedInstrumentHitZone extends SkeuomorphicHitZone {
+  readonly instrumentId: PortableInstrumentId;
+  readonly voiceFamily: PlaybackVoiceFamily;
+}
+
+interface InstrumentPillActionHit {
+  readonly instrumentId: PortableInstrumentId;
+  readonly action: "sound" | "remove";
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
 export function CanvasStudioBoard({
   arrangement,
-  instrumentId,
+  activeInstrumentIds,
+  playbackInstrumentId,
   viewMode,
   selectedEventIds,
   outOfRangeEventIds,
   playheadBeat,
   isPlaying,
   dark,
+  onToggleInstrument,
+  onSelectPlaybackInstrument,
   onSelectEvent,
   onExecuteCommand,
   onAuditionNote,
@@ -147,6 +170,11 @@ export function CanvasStudioBoard({
     deleteIntent?: boolean;
     previewLabel?: string;
     reorderTarget?: ReorderTarget | null;
+  } | null>(null);
+  const [staffResize, setStaffResize] = useState<{
+    eventId: string;
+    durationTick: number;
+    previewDeltaX: number;
   } | null>(null);
   const [pianoRollDrag, setPianoRollDrag] = useState<{
     eventId: string;
@@ -185,9 +213,13 @@ export function CanvasStudioBoard({
     };
   }, []);
 
-  const activeInstrument = useMemo(
-    () => getPortableInstrumentProfile(instrumentId),
-    [instrumentId],
+  const playbackInstrument = useMemo(
+    () => getPortableInstrumentProfile(playbackInstrumentId),
+    [playbackInstrumentId],
+  );
+  const activeProfiles = useMemo(
+    () => activeInstrumentIds.map((id) => getPortableInstrumentProfile(id)),
+    [activeInstrumentIds],
   );
 
   const webMidi = useWebMidi({
@@ -211,19 +243,12 @@ export function CanvasStudioBoard({
 
   const visualizedEvent = playingEvent ?? selectedEvent;
   const visualizedMidi = visualizedEvent?.kind === "note" ? visualizedEvent.midi : undefined;
-  const primaryPlacement = useMemo(
-    () =>
-      visualizedMidi !== undefined
-        ? getPrimaryInstrumentPlacement(activeInstrument, visualizedMidi)
-        : null,
-    [activeInstrument, visualizedMidi],
-  );
   const selectedPlacement = useMemo(
     () =>
       selectedEvent?.kind === "note" && selectedEvent.midi !== undefined
-        ? getPrimaryInstrumentPlacement(activeInstrument, selectedEvent.midi)
+        ? getPrimaryInstrumentPlacement(playbackInstrument, selectedEvent.midi)
         : null,
-    [activeInstrument, selectedEvent],
+    [playbackInstrument, selectedEvent],
   );
 
   // Compile real abcjs SVG directly into native CanvasIR vector commands grouped by event ID
@@ -239,10 +264,11 @@ export function CanvasStudioBoard({
 
   const [trayOffset, setTrayOffset] = useState({ x: 0, y: 0 });
   const [scoreOffset, setScoreOffset] = useState({ x: 0, y: 0 });
-  const [instOffset, setInstOffset] = useState({ x: 0, y: 0 });
+  const [instOffsets, setInstOffsets] = useState<Record<string, { x: number; y: number }>>({});
   const [imageLoadTick, setImageLoadTick] = useState(0);
   const skeuoImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
-  const instHitZonesRef = useRef<readonly SkeuomorphicHitZone[]>([]);
+  const instHitZonesRef = useRef<readonly TaggedInstrumentHitZone[]>([]);
+  const instPillActionsRef = useRef<readonly InstrumentPillActionHit[]>([]);
 
   // Preload standalone transparent skeuomorphic instrument WebP assets once locally
   useEffect(() => {
@@ -303,7 +329,7 @@ export function CanvasStudioBoard({
     scoreY,
     trayOffset,
     scoreOffset,
-    instOffset,
+    instOffsets,
     onSelectEvent,
     onExecuteCommand,
     onAuditionNote,
@@ -322,7 +348,7 @@ export function CanvasStudioBoard({
     scoreY,
     trayOffset,
     scoreOffset,
-    instOffset,
+    instOffsets,
     onSelectEvent,
     onExecuteCommand,
     onAuditionNote,
@@ -525,6 +551,60 @@ export function CanvasStudioBoard({
                     durationTick,
                     midi: isRest ? undefined : lastStaffSlot.midi,
                     writtenPitch: isRest ? undefined : lastStaffSlot.writtenPitch,
+                  });
+                }
+              },
+            };
+          }
+
+          // 1b. Drag a Staff note's bottom-right corner handle horizontally to make it longer or shorter!
+          const staffResizeId = reversedPath.find(
+            (id) => id.startsWith("canvas-note-resize:") && !id.includes("/"),
+          );
+          if (staffResizeId) {
+            const evId = staffResizeId.slice("canvas-note-resize:".length);
+            const ev = callbacksRef.current.arrangement.events.find((item) => item.id === evId);
+            if (!ev) return null;
+            callbacksRef.current.onSelectEvent(evId, false);
+            const startX = e.point.x;
+            const orderedSteps = [240, 480, 720, 960, 1440, 1920, 2880, 3840];
+            const startStepIdx = Math.max(
+              0,
+              orderedSteps.reduce(
+                (best, ticks, idx) =>
+                  Math.abs(ticks - ev.durationTick) <
+                  Math.abs(orderedSteps[best]! - ev.durationTick)
+                    ? idx
+                    : best,
+                3,
+              ),
+            );
+            let nextTicks = ev.durationTick;
+            return {
+              drag: (world) => {
+                const dx = world.x - startX;
+                const stepDelta = Math.round(dx / 22);
+                const nextIdx = Math.max(
+                  0,
+                  Math.min(orderedSteps.length - 1, startStepIdx + stepDelta),
+                );
+                const snapped = orderedSteps[nextIdx]!;
+                if (snapped !== nextTicks || Math.abs(dx) >= 2) {
+                  nextTicks = snapped;
+                  setStaffResize({
+                    eventId: evId,
+                    durationTick: snapped,
+                    previewDeltaX: dx,
+                  });
+                }
+              },
+              end: () => {
+                setStaffResize(null);
+                if (nextTicks !== ev.durationTick) {
+                  callbacksRef.current.onExecuteCommand({
+                    type: "set-duration",
+                    eventId: evId,
+                    durationTick: nextTicks,
                   });
                 }
               },
@@ -815,24 +895,28 @@ export function CanvasStudioBoard({
             return null;
           }
 
-          // 7. Freely move the standalone Instrument object anywhere on the canvas
+          // 7. Freely move any standalone Instrument object independently anywhere on the canvas
           const instMoveHandle = reversedPath.find(
             (id) =>
               !id.includes("/") &&
               (id.startsWith("inst-drag-handle:") ||
                 id.startsWith("inst-body:") ||
-                id === "card-instrument"),
+                id.startsWith("card-instrument:")),
           );
           if (instMoveHandle) {
+            const instKey = instMoveHandle.slice(instMoveHandle.indexOf(":") + 1);
             const startX = e.point.x;
             const startY = e.point.y;
-            const base = { ...callbacksRef.current.instOffset };
+            const base = { ...(callbacksRef.current.instOffsets[instKey] ?? { x: 0, y: 0 }) };
             return {
               drag: (world) => {
-                setInstOffset({
-                  x: Math.round(base.x + (world.x - startX)),
-                  y: Math.round(base.y + (world.y - startY)),
-                });
+                setInstOffsets((prev) => ({
+                  ...prev,
+                  [instKey]: {
+                    x: Math.round(base.x + (world.x - startX)),
+                    y: Math.round(base.y + (world.y - startY)),
+                  },
+                }));
               },
               end: () => {},
             };
@@ -889,7 +973,7 @@ export function CanvasStudioBoard({
       if (detail.action === "fit") {
         setTrayOffset({ x: 0, y: 0 });
         setScoreOffset({ x: 0, y: 0 });
-        setInstOffset({ x: 0, y: 0 });
+        setInstOffsets({});
         board.viewport.set({ zoom: 1, x: 24, y: 8 });
       } else if (detail.action === "zoom-in") {
         board.viewport.zoomAt(1.18, { x: 520, y: 260 });
@@ -1245,10 +1329,45 @@ export function CanvasStudioBoard({
             snap: false,
           },
         );
+
+        // Corner duration-resize handle cleanly outside the bottom-right corner of the selected note's box
+        const isSelectedNote = selectedSet.has(group.eventId);
+        const isResizingThis = staffResize?.eventId === group.eventId;
+        if (isSelectedNote || isResizingThis) {
+          const rid = `canvas-note-resize:${group.eventId}`;
+          nextDynamicIds.add(rid);
+          const hx = scoreX + group.x + group.width + 4;
+          const hy = scoreY + group.y + group.height + 1;
+          board.drawGroup(
+            rid,
+            (rec) => {
+              rec.beginPath();
+              rec.roundRect(hx, hy, 10, 10, 3);
+              rec.fillStyle = accentCol;
+              rec.fill();
+              rec.strokeStyle = "#ffffff";
+              rec.lineWidth = 1.3;
+              rec.stroke();
+              // Crisp diagonal grip mark inside corner handle
+              rec.beginPath();
+              rec.moveTo(hx + 3, hy + 7.5);
+              rec.lineTo(hx + 7.5, hy + 3);
+              rec.strokeStyle = "#ffffff";
+              rec.lineWidth = 1.2;
+              rec.stroke();
+            },
+            {
+              role: "button",
+              label: `Resize ${group.kind === "note" && group.midi !== undefined ? noteName(group.midi) : "Rest"} duration`,
+              eventId: group.eventId,
+              snap: false,
+            },
+          );
+        }
       }
     }
 
-    // 5. Live Playhead + Palette Drag Insertion Ghost (non-hitting, drawn above notes)
+    // 5. Live Playhead + Staff Duration Resize Ghost + Palette Drag Insertion Ghost (non-hitting, drawn above notes)
     board.drawGroup(
       "score-playhead",
       (rec) => {
@@ -1283,6 +1402,37 @@ export function CanvasStudioBoard({
               rec.fillStyle = playingCol;
               rec.fill();
             }
+          }
+        }
+
+        // Live horizontal duration-stretch ghost when dragging a staff note's corner handle
+        if (staffResize && engraved) {
+          const targetGroup = engraved.primaryGroupByEventId.get(staffResize.eventId);
+          if (targetGroup) {
+            const gx = scoreX + targetGroup.x;
+            const gy = scoreY + targetGroup.y;
+            const gw = Math.max(18, targetGroup.width + staffResize.previewDeltaX);
+            const gh = Math.max(22, targetGroup.height);
+            rec.beginPath();
+            rec.roundRect(gx, gy, gw, gh, 5);
+            rec.fillStyle = "rgba(27, 82, 147, 0.22)";
+            rec.fill();
+            rec.strokeStyle = accentCol;
+            rec.lineWidth = 2;
+            rec.stroke();
+
+            const preset = DURATION_PRESETS.find((p) => p.ticks === staffResize.durationTick);
+            const badge =
+              preset?.id ?? `${Math.round((staffResize.durationTick / 960) * 100) / 100}b`;
+            rec.beginPath();
+            rec.roundRect(gx + gw - 16, gy - 22, 36, 18, 9);
+            rec.fillStyle = accentCol;
+            rec.fill();
+            rec.font = `700 10px ${FONT}`;
+            rec.fillStyle = "#ffffff";
+            rec.textAlign = "center";
+            rec.fillText(badge, gx + gw + 2, gy - 9.5);
+            rec.textAlign = "start";
           }
         }
 
@@ -1357,101 +1507,149 @@ export function CanvasStudioBoard({
       { hit: false, snap: false, role: "presentation" },
     );
 
-    // 6. Standalone Movable Physical Instrument (Skeuomorphic studio asset when available, vector fallback otherwise)
-    const liveStatusText =
-      visualizedMidi !== undefined
-        ? `${isPlaying ? "Playing" : "Selected"} ${noteName(visualizedMidi)}${primaryPlacement ? ` · ${primaryPlacement.label}` : " · Out of range"}`
-        : "Click any note on the score or play to visualize";
-
+    // 6. Multiple Standalone Movable Physical Instruments (all animate simultaneously!)
     const detectedForInstrument = isPlaying
       ? visualizedMidi !== undefined
         ? [visualizedMidi]
         : []
       : [...webMidi.activeMidis];
 
-    const skeuoSpec = getSkeuomorphicAssetSpec(activeInstrument.id);
-    const skeuoImage = skeuoSpec ? skeuoImagesRef.current.get(skeuoSpec.assetKey) : undefined;
-    const instBaseX = CARD_X + instOffset.x;
-    const instBaseY = instCardY + instOffset.y;
+    const allHitZones: TaggedInstrumentHitZone[] = [];
+    const allPillActions: InstrumentPillActionHit[] = [];
+    const canRemoveAny = activeProfiles.length > 1;
+    let autoCursorY = instCardY;
 
-    board.drawGroup(
-      "card-instrument",
-      (rec) => {
-        if (skeuoSpec && skeuoImage) {
-          const drawX = instBaseX + (CARD_WIDTH - skeuoSpec.width) / 2;
-          const drawY = instBaseY + 28;
-          drawSkeuomorphicInstrumentToCanvasIr(rec, {
-            profile: activeInstrument,
-            spec: skeuoSpec,
-            image: skeuoImage,
-            x: drawX,
-            y: drawY,
-            targetMidi: visualizedMidi,
-            detectedMidis: detectedForInstrument,
-            isPlaying,
-            dark,
-          });
-        } else {
-          drawCardShell(rec, {
-            x: instBaseX,
-            y: instBaseY,
-            w: CARD_WIDTH,
-            h: INST_CARD_H,
-            title: `⠿  ${activeInstrument.name}`,
-            subtitle: liveStatusText,
-            cardBg,
-            headerBg,
-            borderCol,
-            textCol,
-            mutedCol,
-          });
+    activeProfiles.forEach((profile, idx) => {
+      const skeuoSpec = getSkeuomorphicAssetSpec(profile.id);
+      const skeuoImage = skeuoSpec ? skeuoImagesRef.current.get(skeuoSpec.assetKey) : undefined;
+      const offset = instOffsets[profile.id] ?? { x: 0, y: 0 };
+      const isPlaybackVoice = profile.id === playbackInstrumentId;
+      const placement =
+        visualizedMidi !== undefined
+          ? getPrimaryInstrumentPlacement(profile, visualizedMidi)
+          : null;
+      const statusText =
+        visualizedMidi !== undefined
+          ? `${profile.shortName} · ${isPlaying ? "Playing" : "Selected"} ${noteName(visualizedMidi)}${placement ? ` · ${placement.label}` : " · Out of range"}`
+          : `${profile.shortName} · Press keys to input · Drag to move`;
 
-          drawPortableInstrumentToCanvasIr(rec, {
-            profile: activeInstrument,
-            x: instBaseX + 12,
-            y: instBaseY + TITLE_BAR_H + 8,
-            width: CARD_WIDTH - 24,
-            height: INST_CARD_H - TITLE_BAR_H - 14,
-            targetMidi: visualizedMidi,
-            detectedMidis: detectedForInstrument,
-            dark,
+      // Auto-stack additional instruments cleanly below previous ones (or side-by-side for compact kalimbas/lyras)
+      const baseX = CARD_X + offset.x;
+      const baseY = autoCursorY + offset.y;
+      const instGroupId = `card-instrument:${profile.id}`;
+      nextDynamicIds.add(instGroupId);
+
+      board.drawGroup(
+        instGroupId,
+        (rec) => {
+          if (skeuoSpec && skeuoImage) {
+            const drawX = baseX + (CARD_WIDTH - skeuoSpec.width) / 2;
+            const drawY = baseY + 30;
+            drawSkeuomorphicInstrumentToCanvasIr(rec, {
+              profile,
+              spec: skeuoSpec,
+              image: skeuoImage,
+              x: drawX,
+              y: drawY,
+              targetMidi: visualizedMidi,
+              detectedMidis: detectedForInstrument,
+              isPlaying,
+              isPlaybackVoice,
+              canRemove: canRemoveAny,
+              dark,
+            });
+          } else {
+            drawCardShell(rec, {
+              x: baseX,
+              y: baseY,
+              w: CARD_WIDTH,
+              h: INST_CARD_H,
+              title: `⠿  ${isPlaybackVoice ? "🔊 " : ""}${profile.name}`,
+              subtitle: statusText,
+              cardBg,
+              headerBg,
+              borderCol: isPlaybackVoice ? accentCol : borderCol,
+              textCol,
+              mutedCol,
+            });
+
+            drawPortableInstrumentToCanvasIr(rec, {
+              profile,
+              x: baseX + 12,
+              y: baseY + TITLE_BAR_H + 8,
+              width: CARD_WIDTH - 24,
+              height: INST_CARD_H - TITLE_BAR_H - 14,
+              targetMidi: visualizedMidi,
+              detectedMidis: detectedForInstrument,
+              dark,
+            });
+          }
+        },
+        {
+          role: "region",
+          label: `${profile.name} Visualization`,
+          cardId: instGroupId,
+          snap: false,
+        },
+      );
+
+      if (skeuoSpec && skeuoImage) {
+        const drawX = baseX + (CARD_WIDTH - skeuoSpec.width) / 2;
+        const drawY = baseY + 30;
+        const ctrl = computeInstrumentPillControls(
+          skeuoSpec,
+          drawX,
+          drawY,
+          statusText,
+          canRemoveAny,
+        );
+        allPillActions.push({
+          instrumentId: profile.id,
+          action: "sound",
+          ...ctrl.soundBtn,
+        });
+        if (ctrl.removeBtn) {
+          allPillActions.push({
+            instrumentId: profile.id,
+            action: "remove",
+            ...ctrl.removeBtn,
           });
         }
-      },
-      {
-        role: "region",
-        label: `${activeInstrument.name} Visualization`,
-        cardId: "card-instrument",
-        snap: false,
-      },
-    );
 
-    // 7. Top-level interactive hit-zones for pressing keys/tines/holes/strings directly on the instrument to input notes
-    if (skeuoSpec && skeuoImage) {
-      const drawX = instBaseX + (CARD_WIDTH - skeuoSpec.width) / 2;
-      const drawY = instBaseY + 28;
-      const zones = computeSkeuomorphicHitZones(activeInstrument, skeuoSpec, drawX, drawY);
-      instHitZonesRef.current = zones;
-      for (const zone of zones) {
-        const zid = `inst-input:${zone.id}`;
-        nextDynamicIds.add(zid);
-        board.drawGroup(
-          zid,
-          (rec) => {
-            rec.fillStyle = "rgba(0, 0, 0, 0.001)";
-            rec.fillRect(zone.x, zone.y, zone.w, zone.h);
-          },
-          {
-            role: "button",
-            label: `Input ${zone.label}`,
-            pitchMidi: zone.pitchMidi,
-            snap: false,
-          },
-        );
+        const zones = computeSkeuomorphicHitZones(profile, skeuoSpec, drawX, drawY);
+        for (const zone of zones) {
+          allHitZones.push({
+            ...zone,
+            instrumentId: profile.id,
+            voiceFamily: profile.family,
+          });
+          const zid = `inst-input:${profile.id}:${zone.id}`;
+          nextDynamicIds.add(zid);
+          board.drawGroup(
+            zid,
+            (rec) => {
+              rec.fillStyle = "rgba(0, 0, 0, 0.001)";
+              rec.fillRect(zone.x, zone.y, zone.w, zone.h);
+            },
+            {
+              role: "button",
+              label: `Input ${zone.label}`,
+              pitchMidi: zone.pitchMidi,
+              snap: false,
+            },
+          );
+        }
+        autoCursorY += skeuoSpec.height + 54;
+      } else {
+        autoCursorY += INST_CARD_H + 22;
       }
-    } else {
-      instHitZonesRef.current = [];
-    }
+      if (idx === 0 && activeProfiles.length === 1) {
+        // Keep clean single-instrument spacing
+      }
+    });
+
+    instHitZonesRef.current = allHitZones;
+    instPillActionsRef.current = allPillActions;
 
     for (const prevId of mountedDynamicIdsRef.current) {
       if (!nextDynamicIds.has(prevId)) {
@@ -1480,18 +1678,19 @@ export function CanvasStudioBoard({
     scoreY,
     trayOffset,
     trayAccidental,
-    instOffset,
+    instOffsets,
     imageLoadTick,
     selectedEventIds,
     outOfRangeEventIds,
     playheadBeat,
     playingEvent,
     isPlaying,
-    activeInstrument,
+    activeProfiles,
+    playbackInstrumentId,
     visualizedMidi,
-    primaryPlacement,
     webMidi.activeMidis,
     dragPreview,
+    staffResize,
     pianoRollDrag,
     pianoRollResize,
     paletteGhost,
@@ -1539,7 +1738,13 @@ export function CanvasStudioBoard({
   const handleStagePointerDownCapture = (ev: React.PointerEvent<HTMLDivElement>) => {
     if (ev.button !== 0 || !board) return;
     const target = ev.target as HTMLElement | null;
-    if (!target || target.closest(".canvas-floating-edit-pill")) return;
+    if (
+      !target ||
+      target.closest(".canvas-floating-edit-pill") ||
+      target.closest(".canvas-instrument-dock")
+    ) {
+      return;
+    }
     const canvas = ev.currentTarget.querySelector("canvas");
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
@@ -1547,8 +1752,28 @@ export function CanvasStudioBoard({
       x: ev.clientX - rect.left,
       y: ev.clientY - rect.top,
     });
+
+    // 1. Check floating instrument pill action buttons (🔊 playback voice / × remove instrument)
+    for (let i = instPillActionsRef.current.length - 1; i >= 0; i--) {
+      const act = instPillActionsRef.current[i]!;
+      if (
+        world.x >= act.x &&
+        world.x <= act.x + act.w &&
+        world.y >= act.y &&
+        world.y <= act.y + act.h
+      ) {
+        ev.stopPropagation();
+        if (act.action === "sound") {
+          onSelectPlaybackInstrument(act.instrumentId);
+        } else {
+          onToggleInstrument(act.instrumentId);
+        }
+        return;
+      }
+    }
+
+    // 2. Check interactive instrument keys/tines/holes/strings (reverse z-order so black keys & upper tines win)
     const zones = instHitZonesRef.current;
-    // Reverse order so black melodica keys & upper kalimba tines take priority over white keys & lower rows
     for (let i = zones.length - 1; i >= 0; i--) {
       const z = zones[i]!;
       if (world.x >= z.x && world.x <= z.x + z.w && world.y >= z.y && world.y <= z.y + z.h) {
@@ -1559,7 +1784,7 @@ export function CanvasStudioBoard({
           midi,
           trayAccidental === "flat" ? "flats" : "sharps",
         );
-        onAuditionNote(midi);
+        onAuditionNote(midi, z.voiceFamily);
         onExecuteCommand({
           type: "insert-event",
           targetEventId: selectedEvent?.id,
@@ -1581,6 +1806,70 @@ export function CanvasStudioBoard({
       onPointerDownCapture={handleStagePointerDownCapture}
     >
       <BoardStage refs={refs} className="canvas-studio-board-stage" />
+
+      {/* Visual Instrument Dock on the Canvas: click icons to add/toggle multiple instruments simultaneously */}
+      <aside
+        className="canvas-instrument-dock"
+        aria-label="Instruments on canvas"
+        data-testid="canvas-instrument-dock"
+      >
+        <span className="instrument-dock-heading">Instruments</span>
+        {PORTABLE_INSTRUMENTS.map((inst) => {
+          const isActive = activeInstrumentIds.includes(inst.id);
+          const isVoice = playbackInstrumentId === inst.id;
+          const spec = getSkeuomorphicAssetSpec(inst.id);
+          return (
+            <div key={inst.id} className="instrument-dock-item">
+              <button
+                type="button"
+                data-testid={`dock-inst-${inst.id}`}
+                aria-pressed={isActive}
+                title={
+                  isActive
+                    ? `${inst.shortName} is on canvas (click to toggle)`
+                    : `Add ${inst.shortName} to canvas`
+                }
+                className={`instrument-dock-btn ${isActive ? "active" : ""} ${isVoice ? "voice" : ""}`}
+                onClick={() => onToggleInstrument(inst.id)}
+              >
+                {spec ? (
+                  <img
+                    src={resolveInstrumentAssetUrl(spec.relativePath)}
+                    alt=""
+                    className="instrument-dock-thumb"
+                  />
+                ) : (
+                  <span className="instrument-dock-emoji" aria-hidden="true">
+                    🎹
+                  </span>
+                )}
+                <span className="instrument-dock-label">
+                  {inst.shortName
+                    .replace("Harmonica ", "")
+                    .replace("Kalimba ", "")
+                    .replace("Melodica ", "")}
+                </span>
+              </button>
+              {isActive && (
+                <button
+                  type="button"
+                  data-testid={`dock-voice-${inst.id}`}
+                  aria-label={`Use ${inst.shortName} sound for playback`}
+                  title={
+                    isVoice
+                      ? `${inst.shortName} is the active playback sound`
+                      : `Switch playback sound to ${inst.shortName}`
+                  }
+                  className={`instrument-dock-voice-btn ${isVoice ? "active" : ""}`}
+                  onClick={() => onSelectPlaybackInstrument(inst.id)}
+                >
+                  {isVoice ? "🔊" : "🔇"}
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </aside>
 
       {/* Contextual Floating Edit Pill (bottom-center) — only what you need to edit the selected note/part */}
       {selectedEvent && (

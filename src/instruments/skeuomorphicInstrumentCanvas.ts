@@ -236,7 +236,57 @@ export interface DrawSkeuomorphicInstrumentOptions {
   readonly targetMidi?: number;
   readonly detectedMidis: readonly number[];
   readonly isPlaying: boolean;
+  readonly isPlaybackVoice?: boolean;
+  readonly canRemove?: boolean;
   readonly dark: boolean;
+}
+
+export interface InstrumentPillControls {
+  readonly pillX: number;
+  readonly pillY: number;
+  readonly pillW: number;
+  readonly pillH: number;
+  readonly soundBtn: {
+    readonly x: number;
+    readonly y: number;
+    readonly w: number;
+    readonly h: number;
+  };
+  readonly removeBtn?: {
+    readonly x: number;
+    readonly y: number;
+    readonly w: number;
+    readonly h: number;
+  };
+}
+
+export function computeInstrumentPillControls(
+  spec: SkeuomorphicAssetSpec,
+  x: number,
+  y: number,
+  statusText: string,
+  canRemove: boolean,
+): InstrumentPillControls {
+  const pillH = 24;
+  const extraW = canRemove ? 62 : 36;
+  const pillW = Math.min(spec.width + 120, Math.max(250, statusText.length * 6.2 + 30 + extraW));
+  const pillX = x + (spec.width - pillW) / 2;
+  const pillY = y - 30;
+  const soundBtn = {
+    x: pillX + pillW - (canRemove ? 52 : 28),
+    y: pillY + 2,
+    w: 24,
+    h: pillH - 4,
+  };
+  const removeBtn = canRemove
+    ? {
+        x: pillX + pillW - 26,
+        y: pillY + 2,
+        w: 22,
+        h: pillH - 4,
+      }
+    : undefined;
+  return { pillX, pillY, pillW, pillH, soundBtn, removeBtn };
 }
 
 /**
@@ -249,7 +299,19 @@ export function drawSkeuomorphicInstrumentToCanvasIr(
   rec: RecordingContext,
   opts: DrawSkeuomorphicInstrumentOptions,
 ): void {
-  const { profile, spec, image, x, y, targetMidi, detectedMidis, isPlaying, dark } = opts;
+  const {
+    profile,
+    spec,
+    image,
+    x,
+    y,
+    targetMidi,
+    detectedMidis,
+    isPlaying,
+    isPlaybackVoice = true,
+    canRemove = false,
+    dark,
+  } = opts;
   const w = spec.width;
   const h = spec.height;
 
@@ -267,27 +329,56 @@ export function drawSkeuomorphicInstrumentToCanvasIr(
   const statusText =
     targetMidi !== undefined
       ? `${profile.shortName} · ${isPlaying ? "Playing" : "Selected"} ${noteName(targetMidi)}${primaryPlacement ? ` · ${primaryPlacement.label}` : " · Out of range"}`
-      : `${profile.shortName} · Drag to move anywhere on canvas`;
+      : `${profile.shortName} · Press keys to input · Drag to move`;
+
+  const ctrl = computeInstrumentPillControls(spec, x, y, statusText, canRemove);
 
   rec.beginGroup({
     id: `inst-drag-handle:${profile.id}`,
     meta: { role: "button", label: `Move ${profile.name} on canvas`, snap: false },
   });
-  const pillW = Math.min(w + 80, Math.max(240, statusText.length * 6.4 + 28));
-  const pillX = x + (w - pillW) / 2;
-  const pillY = y - 28;
   rec.beginPath();
-  rec.roundRect(pillX, pillY, pillW, 22, 11);
-  rec.fillStyle = dark ? "rgba(32, 35, 33, 0.88)" : "rgba(255, 255, 255, 0.9)";
+  rec.roundRect(ctrl.pillX, ctrl.pillY, ctrl.pillW, ctrl.pillH, 12);
+  rec.fillStyle = dark ? "rgba(32, 35, 33, 0.9)" : "rgba(255, 255, 255, 0.92)";
   rec.fill();
-  rec.strokeStyle = dark ? "#3f4540" : "#d5d2c8";
-  rec.lineWidth = 1;
+  rec.strokeStyle = isPlaybackVoice ? accentCol : dark ? "#3f4540" : "#d5d2c8";
+  rec.lineWidth = isPlaybackVoice ? 1.5 : 1;
   rec.stroke();
 
+  const textRight = ctrl.soundBtn.x - 6;
+  const textCenterX = ctrl.pillX + (textRight - ctrl.pillX) / 2;
   rec.font = `600 11px ${FONT}`;
   rec.fillStyle = targetMidi !== undefined ? textCol : mutedCol;
   rec.textAlign = "center";
-  rec.fillText(`⠿  ${statusText}`, pillX + pillW / 2, pillY + 15);
+  rec.fillText(`⠿  ${statusText}`, textCenterX, ctrl.pillY + 16);
+
+  // Playback voice indicator button (🔊 active / 🔇 muted)
+  rec.beginPath();
+  rec.roundRect(ctrl.soundBtn.x, ctrl.soundBtn.y, ctrl.soundBtn.w, ctrl.soundBtn.h, 8);
+  rec.fillStyle = isPlaybackVoice
+    ? dark
+      ? "rgba(142, 192, 255, 0.24)"
+      : "rgba(27, 82, 147, 0.14)"
+    : "transparent";
+  rec.fill();
+  rec.font = `600 11px ${FONT}`;
+  rec.fillStyle = isPlaybackVoice ? accentCol : mutedCol;
+  rec.fillText(
+    isPlaybackVoice ? "🔊" : "🔇",
+    ctrl.soundBtn.x + ctrl.soundBtn.w / 2,
+    ctrl.pillY + 16,
+  );
+
+  // Remove button (×) when multiple instruments are active
+  if (ctrl.removeBtn) {
+    rec.beginPath();
+    rec.roundRect(ctrl.removeBtn.x, ctrl.removeBtn.y, ctrl.removeBtn.w, ctrl.removeBtn.h, 8);
+    rec.fillStyle = dark ? "rgba(255, 255, 255, 0.06)" : "rgba(0, 0, 0, 0.05)";
+    rec.fill();
+    rec.font = `700 12px ${FONT}`;
+    rec.fillStyle = mutedCol;
+    rec.fillText("×", ctrl.removeBtn.x + ctrl.removeBtn.w / 2, ctrl.pillY + 16);
+  }
   rec.textAlign = "start";
   rec.endGroup();
 
