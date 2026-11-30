@@ -63,8 +63,19 @@ import {
   type StaffInsertSlot,
 } from "./pianoRollCanvas";
 
+export interface StudioScorePartView {
+  readonly id: string;
+  readonly label: string;
+  readonly color: string;
+  readonly instrumentId: PortableInstrumentId;
+  readonly muted: boolean;
+  readonly arrangement: EditableArrangement;
+}
+
 export interface CanvasStudioBoardProps {
   readonly arrangement: EditableArrangement;
+  readonly parts: readonly StudioScorePartView[];
+  readonly activePartId: string;
   readonly activeInstrumentIds: readonly PortableInstrumentId[];
   readonly playbackInstrumentId: PortableInstrumentId;
   readonly viewMode: ScoreViewMode;
@@ -75,6 +86,12 @@ export interface CanvasStudioBoardProps {
   readonly dark: boolean;
   readonly onToggleInstrument: (instrumentId: PortableInstrumentId) => void;
   readonly onSelectPlaybackInstrument: (instrumentId: PortableInstrumentId) => void;
+  readonly onInputFromInstrument: (
+    instrumentId: PortableInstrumentId,
+    midi: number,
+    writtenPitch: WrittenPitch,
+    voiceFamily: PlaybackVoiceFamily,
+  ) => void;
   readonly onSelectEvent: (eventId: string, shiftKey: boolean) => void;
   readonly onExecuteCommand: (command: EditCommand) => void;
   readonly onAuditionNote: (midi: number, voiceFamily?: PlaybackVoiceFamily) => void;
@@ -149,6 +166,8 @@ interface InstrumentPillActionHit {
 
 export function CanvasStudioBoard({
   arrangement,
+  parts,
+  activePartId,
   activeInstrumentIds,
   playbackInstrumentId,
   viewMode,
@@ -159,6 +178,7 @@ export function CanvasStudioBoard({
   dark,
   onToggleInstrument,
   onSelectPlaybackInstrument,
+  onInputFromInstrument,
   onSelectEvent,
   onExecuteCommand,
   onAuditionNote,
@@ -1526,33 +1546,55 @@ export function CanvasStudioBoard({
       { hit: false, snap: false, role: "presentation" },
     );
 
-    // 6. Multiple Standalone Movable Physical Instruments (all animate simultaneously!)
-    const detectedForInstrument = isPlaying
-      ? visualizedMidi !== undefined
-        ? [visualizedMidi]
-        : []
-      : [...webMidi.activeMidis];
-
+    // 6. Multiple Standalone Movable Physical Instruments (each animates its own tied score part simultaneously!)
     const allHitZones: TaggedInstrumentHitZone[] = [];
     const allPillActions: InstrumentPillActionHit[] = [];
     const canRemoveAny = activeProfiles.length > 1;
     let autoCursorY = instCardY;
+    const selectedBeat =
+      selectedEvent !== undefined ? selectedEvent.startTick / CANONICAL_PPQ : undefined;
 
     activeProfiles.forEach((profile, idx) => {
       const skeuoSpec = getSkeuomorphicAssetSpec(profile.id);
       const skeuoImage = skeuoSpec ? skeuoImagesRef.current.get(skeuoSpec.assetKey) : undefined;
       const offset = instOffsets[profile.id] ?? { x: 0, y: 0 };
       const isPlaybackVoice = profile.id === playbackInstrumentId;
-      const placement =
-        visualizedMidi !== undefined
-          ? getPrimaryInstrumentPlacement(profile, visualizedMidi)
-          : null;
-      const statusText =
-        visualizedMidi !== undefined
-          ? `${profile.shortName} · ${isPlaying ? "Playing" : "Selected"} ${noteName(visualizedMidi)}${placement ? ` · ${placement.label}` : " · Out of range"}`
-          : `${profile.shortName} · Press keys to input · Drag to move`;
+      const tiedPart = parts.find((p) => p.instrumentId === profile.id);
+      const partLabel = tiedPart?.label;
 
-      // Auto-stack additional instruments cleanly below previous ones (or side-by-side for compact kalimbas/lyras)
+      let instTargetMidi: number | undefined;
+      if (tiedPart) {
+        if (isPlaying) {
+          if (!tiedPart.muted && playheadBeat !== undefined) {
+            const ev = findActiveEventAtBeat(tiedPart.arrangement, playheadBeat);
+            instTargetMidi = ev?.kind === "note" ? ev.midi : undefined;
+          }
+        } else if (tiedPart.id === activePartId) {
+          instTargetMidi = selectedEvent?.kind === "note" ? selectedEvent.midi : undefined;
+        } else if (selectedBeat !== undefined) {
+          const ev = findActiveEventAtBeat(tiedPart.arrangement, selectedBeat);
+          instTargetMidi = ev?.kind === "note" ? ev.midi : undefined;
+        }
+      } else {
+        instTargetMidi = visualizedMidi;
+      }
+
+      const detectedForThisInstrument = isPlaying
+        ? instTargetMidi !== undefined
+          ? [instTargetMidi]
+          : []
+        : [...webMidi.activeMidis];
+
+      const placement =
+        instTargetMidi !== undefined
+          ? getPrimaryInstrumentPlacement(profile, instTargetMidi)
+          : null;
+      const prefix = partLabel ? `${partLabel} · ${profile.shortName}` : profile.shortName;
+      const statusText =
+        instTargetMidi !== undefined
+          ? `${prefix} · ${isPlaying ? "Playing" : "Selected"} ${noteName(instTargetMidi)}${placement ? ` · ${placement.label}` : " · Out of range"}`
+          : `${prefix} · Press keys to input · Drag to move`;
+
       const baseX = CARD_X + offset.x;
       const baseY = autoCursorY + offset.y;
       const instGroupId = `card-instrument:${profile.id}`;
@@ -1570,11 +1612,12 @@ export function CanvasStudioBoard({
               image: skeuoImage,
               x: drawX,
               y: drawY,
-              targetMidi: visualizedMidi,
-              detectedMidis: detectedForInstrument,
+              targetMidi: instTargetMidi,
+              detectedMidis: detectedForThisInstrument,
               isPlaying,
               isPlaybackVoice,
               canRemove: canRemoveAny,
+              partLabel,
               dark,
             });
           } else {
@@ -1583,7 +1626,7 @@ export function CanvasStudioBoard({
               y: baseY,
               w: CARD_WIDTH,
               h: INST_CARD_H,
-              title: `⠿  ${isPlaybackVoice ? "🔊 " : ""}${profile.name}`,
+              title: `⠿  ${isPlaybackVoice ? "🔊 " : ""}${partLabel ? `${partLabel} · ` : ""}${profile.name}`,
               subtitle: statusText,
               cardBg,
               headerBg,
@@ -1598,8 +1641,8 @@ export function CanvasStudioBoard({
               y: baseY + TITLE_BAR_H + 8,
               width: CARD_WIDTH - 24,
               height: INST_CARD_H - TITLE_BAR_H - 14,
-              targetMidi: visualizedMidi,
-              detectedMidis: detectedForInstrument,
+              targetMidi: instTargetMidi,
+              detectedMidis: detectedForThisInstrument,
               dark,
             });
           }
@@ -1687,6 +1730,8 @@ export function CanvasStudioBoard({
   }, [
     board,
     arrangement,
+    parts,
+    activePartId,
     viewMode,
     engraved,
     pianoRollLayout,
@@ -1699,6 +1744,7 @@ export function CanvasStudioBoard({
     trayAccidental,
     instOffsets,
     imageLoadTick,
+    selectedEvent,
     selectedEventIds,
     outOfRangeEventIds,
     playheadBeat,
@@ -1803,16 +1849,7 @@ export function CanvasStudioBoard({
           midi,
           trayAccidental === "flat" ? "flats" : "sharps",
         );
-        onAuditionNote(midi, z.voiceFamily);
-        onExecuteCommand({
-          type: "insert-event",
-          targetEventId: selectedEvent?.id,
-          placement: "after",
-          kind: "note",
-          durationTick: selectedEvent?.durationTick ?? 960,
-          midi,
-          writtenPitch,
-        });
+        onInputFromInstrument(z.instrumentId, midi, writtenPitch, z.voiceFamily);
         return;
       }
     }

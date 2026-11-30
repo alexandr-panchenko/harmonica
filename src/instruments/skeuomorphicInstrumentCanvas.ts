@@ -238,6 +238,7 @@ export interface DrawSkeuomorphicInstrumentOptions {
   readonly isPlaying: boolean;
   readonly isPlaybackVoice?: boolean;
   readonly canRemove?: boolean;
+  readonly partLabel?: string;
   readonly dark: boolean;
 }
 
@@ -269,7 +270,7 @@ export function computeInstrumentPillControls(
 ): InstrumentPillControls {
   const pillH = 24;
   const extraW = canRemove ? 62 : 36;
-  const pillW = Math.min(spec.width + 120, Math.max(250, statusText.length * 6.2 + 30 + extraW));
+  const pillW = Math.min(spec.width + 140, Math.max(260, statusText.length * 6.2 + 30 + extraW));
   const pillX = x + (spec.width - pillW) / 2;
   const pillY = y - 30;
   const soundBtn = {
@@ -310,6 +311,7 @@ export function drawSkeuomorphicInstrumentToCanvasIr(
     isPlaying,
     isPlaybackVoice = true,
     canRemove = false,
+    partLabel,
     dark,
   } = opts;
   const w = spec.width;
@@ -326,10 +328,11 @@ export function drawSkeuomorphicInstrumentToCanvasIr(
   const textCol = dark ? "#f4f2ec" : "#1f2421";
 
   // Subtle floating drag-handle / status pill right above the instrument
+  const prefix = partLabel ? `${partLabel} · ${profile.shortName}` : profile.shortName;
   const statusText =
     targetMidi !== undefined
-      ? `${profile.shortName} · ${isPlaying ? "Playing" : "Selected"} ${noteName(targetMidi)}${primaryPlacement ? ` · ${primaryPlacement.label}` : " · Out of range"}`
-      : `${profile.shortName} · Press keys to input · Drag to move`;
+      ? `${prefix} · ${isPlaying ? "Playing" : "Selected"} ${noteName(targetMidi)}${primaryPlacement ? ` · ${primaryPlacement.label}` : " · Out of range"}`
+      : `${prefix} · Press keys to input · Drag to move`;
 
   const ctrl = computeInstrumentPillControls(spec, x, y, statusText, canRemove);
 
