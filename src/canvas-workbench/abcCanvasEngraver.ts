@@ -361,9 +361,26 @@ function collectSvgNodes(
  */
 export function engraveArrangementToCanvasIrVectors(
   arrangement: EditableArrangement,
-  options: { readonly width: number },
+  options: {
+    readonly width: number;
+    readonly startMeasure?: number;
+    readonly endMeasure?: number;
+    readonly showTempo?: boolean;
+    readonly showMeter?: boolean;
+  },
 ): EngravedVectorScore {
-  const serialized = serializeArrangementToAbcWithMap(arrangement);
+  const isSlice = options.startMeasure !== undefined && options.endMeasure !== undefined;
+  const serialized = serializeArrangementToAbcWithMap(
+    arrangement,
+    isSlice || options.showTempo !== undefined || options.showMeter !== undefined
+      ? {
+          startMeasure: options.startMeasure,
+          endMeasure: options.endMeasure,
+          showTempo: options.showTempo,
+          showMeter: options.showMeter,
+        }
+      : undefined,
+  );
   const documentModel = adaptAbc(serialized.abc);
   const cleanAbc = serialized.abc.replace(/^[TC]:.*$/gm, (line) => " ".repeat(line.length));
 
@@ -388,15 +405,19 @@ export function engraveArrangementToCanvasIrVectors(
       add_classes: true,
       staffwidth: staffWidth,
       scale,
-      wrap: {
-        minSpacing: 1.8,
-        maxSpacing: 2.8,
-        preferredMeasuresPerLine: options.width < 600 ? 2 : 4,
-      },
+      ...(isSlice
+        ? {}
+        : {
+            wrap: {
+              minSpacing: 1.8,
+              maxSpacing: 2.8,
+              preferredMeasuresPerLine: options.width < 600 ? 2 : 4,
+            },
+          }),
       paddingleft: 14,
       paddingright: 14,
-      paddingtop: 18,
-      paddingbottom: 22,
+      paddingtop: options.showTempo === false ? 10 : 18,
+      paddingbottom: 16,
     });
 
     extendStaffLines(renderBox);
@@ -410,8 +431,11 @@ export function engraveArrangementToCanvasIrVectors(
     for (const svgEl of renderBox.querySelectorAll<SVGElement>("[data-written-event-id]")) {
       const wId = svgEl.dataset.writtenEventId!;
       const wIdx = documentModel.writtenEvents.findIndex((w) => w.id === wId);
+      const mappedId = serialized.writtenTokenEventIds[wIdx];
+      // Empty string sentinel "" marks a non-editable padding rest in shorter ensemble parts
+      if (mappedId === "") continue;
       const canonicalId =
-        serialized.writtenTokenEventIds[wIdx] ??
+        mappedId ??
         arrangement.events[Math.min(Math.max(0, wIdx), arrangement.events.length - 1)]?.id;
       if (canonicalId) {
         svgEl.setAttribute("data-canonical-event-id", canonicalId);
@@ -465,8 +489,10 @@ export function engraveArrangementToCanvasIrVectors(
 
     for (const anchor of anchors) {
       const wIdx = documentModel.writtenEvents.findIndex((w) => w.id === anchor.eventId);
+      const mappedId = serialized.writtenTokenEventIds[wIdx];
+      if (mappedId === "") continue;
       const canonicalEventId =
-        serialized.writtenTokenEventIds[wIdx] ??
+        mappedId ??
         arrangement.events[Math.min(Math.max(0, wIdx), arrangement.events.length - 1)]?.id ??
         anchor.eventId;
       const ev = eventById.get(canonicalEventId);

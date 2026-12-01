@@ -381,6 +381,15 @@ test("multi-instrument score parts tie instruments to parts and play in sync", a
   await expect(part1NotesOnPage).toHaveCount(15);
   await expect(activePart2Notes).toHaveCount(7);
 
+  // Extend Part 2 past 4 measures (lengthen first half-note to whole-note -> 5 measures total)
+  // Both Part 1 AND Part 2 must wrap together into System 2 with aligned bars!
+  const editPill = page.getByTestId("canvas-floating-edit-pill");
+  await editPill.getByRole("button", { name: "1/1", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Select Part 1 system 2" })).toHaveCount(1);
+  await page.screenshot({ path: "/tmp/canvas-studio-multipart-wrapped-system.png" });
+  await page.getByTitle("Undo (Ctrl/Cmd+Z)").click();
+  await expect(page.getByRole("button", { name: "Select Part 1 system 2" })).toHaveCount(0);
+
   // Clicking directly on Part 1's stacked staff on the score page activates Part 1!
   const part1Lane = page.getByRole("button", { name: /^Select Part 1 / });
   await expect(part1Lane).toHaveCount(1);

@@ -34,6 +34,8 @@ import {
   type EditableArrangement,
   type EditableEvent,
 } from "../score-editor/editorTypes";
+import { getArrangementMeasureCount } from "../score-editor/serialization";
+import { measureTicksForMeter } from "../score-editor/validation";
 import {
   drawEngravedChromeToCanvasIr,
   drawEngravedEventGroupToCanvasIr,
@@ -114,7 +116,14 @@ const PIANO_ROLL_CONTENT_H = 250;
 const INST_CARD_H = 204;
 const CARD_GAP = 14;
 const PART_LABEL_GUTTER = 114;
-const PART_LANE_GAP = 8;
+const PART_LANE_GAP = 6;
+const MEASURES_PER_SYSTEM = 4;
+const SYSTEM_GAP = 22;
+
+function stripSystemSuffix(raw: string): string {
+  const idx = raw.indexOf("@s");
+  return idx >= 0 ? raw.slice(0, idx) : raw;
+}
 
 const TRAY_NOTES = [
   { id: "palette-note:3840", ticks: 3840, kind: "note" as const, label: "1/1", name: "Whole note" },
@@ -168,6 +177,9 @@ interface InstrumentPillActionHit {
 }
 
 interface EngravedPartLane {
+  readonly systemIndex: number;
+  readonly startMeasure: number;
+  readonly endMeasure: number;
   readonly part: StudioScorePartView;
   readonly engraved: EngravedVectorScore | null;
   readonly laneTop: number;
@@ -320,7 +332,8 @@ export function CanvasStudioBoard({
   const scoreCardY = SCORE_CARD_Y + scoreOffset.y;
   const isMultiPart = parts.length > 1;
 
-  // Compile real abcjs SVG for every part directly into native CanvasIR vector commands, stacked on one score page
+  // Compile real abcjs SVG for every part directly into native CanvasIR vector commands,
+  // wrapping multi-part scores system-by-system (all parts move to the next line together!)
   const rawPartEngravings = useMemo(() => {
     const staffWidth = isMultiPart ? CARD_WIDTH - PART_LABEL_GUTTER - 22 : CARD_WIDTH - 28;
     const list: readonly StudioScorePartView[] =
@@ -336,15 +349,65 @@ export function CanvasStudioBoard({
               arrangement,
             },
           ];
-    return list.map((part) => {
+
+    if (!isMultiPart) {
+      const part = list[0]!;
       let eng: EngravedVectorScore | null = null;
       try {
         eng = engraveArrangementToCanvasIrVectors(part.arrangement, { width: staffWidth });
       } catch {
         eng = null;
       }
-      return { part, engraved: eng, staffWidth };
-    });
+      return [
+        {
+          systemIndex: 0,
+          startMeasure: 0,
+          endMeasure: getArrangementMeasureCount(part.arrangement),
+          part,
+          engraved: eng,
+          staffWidth,
+        },
+      ];
+    }
+
+    const maxMeasures = Math.max(1, ...list.map((p) => getArrangementMeasureCount(p.arrangement)));
+    const systemCount = Math.ceil(maxMeasures / MEASURES_PER_SYSTEM);
+    const entries: {
+      systemIndex: number;
+      startMeasure: number;
+      endMeasure: number;
+      part: StudioScorePartView;
+      engraved: EngravedVectorScore | null;
+      staffWidth: number;
+    }[] = [];
+
+    for (let sys = 0; sys < systemCount; sys++) {
+      const startMeasure = sys * MEASURES_PER_SYSTEM;
+      const endMeasure = Math.min(maxMeasures, startMeasure + MEASURES_PER_SYSTEM);
+      list.forEach((part, partIdx) => {
+        let eng: EngravedVectorScore | null = null;
+        try {
+          eng = engraveArrangementToCanvasIrVectors(part.arrangement, {
+            width: staffWidth,
+            startMeasure,
+            endMeasure,
+            showTempo: sys === 0 && partIdx === 0,
+            showMeter: sys === 0,
+          });
+        } catch {
+          eng = null;
+        }
+        entries.push({
+          systemIndex: sys,
+          startMeasure,
+          endMeasure,
+          part,
+          engraved: eng,
+          staffWidth,
+        });
+      });
+    }
+    return entries;
   }, [activePartId, arrangement, isMultiPart, parts, playbackInstrumentId]);
 
   const partLanes: readonly EngravedPartLane[] = useMemo(() => {
@@ -355,6 +418,9 @@ export function CanvasStudioBoard({
       const laneHeight = first.engraved ? Math.max(158, first.engraved.height + 14) : 186;
       return [
         {
+          systemIndex: 0,
+          startMeasure: first.startMeasure,
+          endMeasure: first.endMeasure,
           part: first.part,
           engraved: first.engraved,
           laneTop,
@@ -367,13 +433,21 @@ export function CanvasStudioBoard({
     }
 
     let cursorY = scoreCardY + TITLE_BAR_H + 10;
-    return rawPartEngravings.map((item) => {
+    let prevSystem = 0;
+    return rawPartEngravings.map((item, idx) => {
+      if (idx > 0 && item.systemIndex !== prevSystem) {
+        cursorY += SYSTEM_GAP;
+        prevSystem = item.systemIndex;
+      }
       const laneTop = cursorY;
-      const laneHeight = item.engraved ? Math.max(106, item.engraved.height + 14) : 124;
+      const laneHeight = item.engraved ? Math.max(94, item.engraved.height + 10) : 112;
       const staffX = scoreCardX + PART_LABEL_GUTTER + 8;
-      const staffY = laneTop + 4;
+      const staffY = laneTop + 3;
       cursorY += laneHeight + PART_LANE_GAP;
       return {
+        systemIndex: item.systemIndex,
+        startMeasure: item.startMeasure,
+        endMeasure: item.endMeasure,
         part: item.part,
         engraved: item.engraved,
         laneTop,
@@ -385,10 +459,11 @@ export function CanvasStudioBoard({
     });
   }, [isMultiPart, rawPartEngravings, scoreCardX, scoreCardY]);
 
-  const activeLane = useMemo(
-    () => partLanes.find((l) => l.part.id === activePartId) ?? partLanes[0],
+  const activePartLanes = useMemo(
+    () => partLanes.filter((l) => l.part.id === activePartId),
     [partLanes, activePartId],
   );
+  const activeLane = activePartLanes[0] ?? partLanes[0];
   const engraved: EngravedVectorScore | null = activeLane?.engraved ?? null;
   const scoreX = activeLane?.staffX ?? scoreCardX + 14;
   const scoreY = activeLane?.staffY ?? scoreCardY + TITLE_BAR_H + 10;
@@ -499,7 +574,7 @@ export function CanvasStudioBoard({
             (id) => id.startsWith("part-note:") && !id.includes("/"),
           );
           if (partNoteId) {
-            const rest = partNoteId.slice("part-note:".length);
+            const rest = stripSystemSuffix(partNoteId.slice("part-note:".length));
             const sep = rest.indexOf(":");
             if (sep > 0) {
               const pid = rest.slice(0, sep);
@@ -522,7 +597,7 @@ export function CanvasStudioBoard({
             (id) => id.startsWith("part-lane:") && !id.includes("/"),
           );
           if (partLaneId) {
-            const pid = partLaneId.slice("part-lane:".length);
+            const pid = stripSystemSuffix(partLaneId.slice("part-lane:".length));
             callbacksRef.current.onSelectPart(pid);
             return;
           }
@@ -533,7 +608,7 @@ export function CanvasStudioBoard({
           );
           if (noteGroupId) {
             const evId = noteGroupId.startsWith("canvas-note:")
-              ? noteGroupId.slice("canvas-note:".length)
+              ? stripSystemSuffix(noteGroupId.slice("canvas-note:".length))
               : noteGroupId.slice("pr-note:".length);
             callbacksRef.current.onSelectEvent(evId, shiftKeyHeldRef.current);
             const ev = callbacksRef.current.arrangement.events.find((item) => item.id === evId);
@@ -607,7 +682,7 @@ export function CanvasStudioBoard({
             (id) => id.startsWith("part-note:") && !id.includes("/"),
           );
           if (grabPartNoteId) {
-            const rest = grabPartNoteId.slice("part-note:".length);
+            const rest = stripSystemSuffix(grabPartNoteId.slice("part-note:".length));
             const sep = rest.indexOf(":");
             if (sep > 0) {
               const pid = rest.slice(0, sep);
@@ -629,7 +704,7 @@ export function CanvasStudioBoard({
             (id) => id.startsWith("part-lane:") && !id.includes("/"),
           );
           if (grabPartLaneId) {
-            const pid = grabPartLaneId.slice("part-lane:".length);
+            const pid = stripSystemSuffix(grabPartLaneId.slice("part-lane:".length));
             callbacksRef.current.onSelectPart(pid);
             return null;
           }
@@ -754,16 +829,19 @@ export function CanvasStudioBoard({
             (id) => id.startsWith("canvas-note-resize:") && !id.includes("/"),
           );
           if (staffResizeId) {
-            const evId = staffResizeId.slice("canvas-note-resize:".length);
+            const evId = stripSystemSuffix(staffResizeId.slice("canvas-note-resize:".length));
             const ev = callbacksRef.current.arrangement.events.find((item) => item.id === evId);
-            const eng = callbacksRef.current.engraved;
+            const eventLane =
+              callbacksRef.current.partLanes.find(
+                (l) =>
+                  l.part.id === callbacksRef.current.activePartId &&
+                  l.engraved?.primaryGroupByEventId.has(evId),
+              ) ?? null;
+            const eng = eventLane?.engraved ?? callbacksRef.current.engraved;
+            const laneX = eventLane?.staffX ?? callbacksRef.current.scoreX;
+            const laneY = eventLane?.staffY ?? callbacksRef.current.scoreY;
             if (!ev || !eng) return null;
-            const span = computeEngravedEventDurationSpan(
-              eng,
-              evId,
-              callbacksRef.current.scoreX,
-              callbacksRef.current.scoreY,
-            );
+            const span = computeEngravedEventDurationSpan(eng, evId, laneX, laneY);
             if (!span) return null;
             callbacksRef.current.onSelectEvent(evId, false);
             const staffSnapTicks = [240, 480, 960, 1440, 1920, 2880, 3840];
@@ -806,7 +884,7 @@ export function CanvasStudioBoard({
             (id) => id.startsWith("canvas-note:") && !id.includes("/"),
           );
           if (noteGroup) {
-            const evId = noteGroup.slice("canvas-note:".length);
+            const evId = stripSystemSuffix(noteGroup.slice("canvas-note:".length));
             const ev = callbacksRef.current.arrangement.events.find((item) => item.id === evId);
             if (!ev) return null;
             callbacksRef.current.onSelectEvent(evId, shiftKeyHeldRef.current);
@@ -828,6 +906,8 @@ export function CanvasStudioBoard({
                   scoreCardH: sch,
                   scoreX: sx,
                   scoreY: sy,
+                  partLanes: lanes,
+                  activePartId: activePid,
                 } = callbacksRef.current;
                 const cardBottom = scy + sch;
                 const offStaff =
@@ -840,15 +920,27 @@ export function CanvasStudioBoard({
                   ev.kind === "note" && ev.midi !== undefined
                     ? Math.round((startY - world.y) / 5)
                     : 0;
-                const eng = callbacksRef.current.engraved;
+                const hoveredActiveLane =
+                  lanes.find(
+                    (l) =>
+                      l.part.id === activePid &&
+                      world.y >= l.laneTop - 8 &&
+                      world.y <= l.laneTop + l.laneHeight + 8,
+                  ) ??
+                  lanes.find(
+                    (l) => l.part.id === activePid && l.engraved?.primaryGroupByEventId.has(evId),
+                  );
+                const eng = hoveredActiveLane?.engraved ?? callbacksRef.current.engraved;
+                const reorderX = hoveredActiveLane?.staffX ?? sx;
+                const reorderY = hoveredActiveLane?.staffY ?? sy;
                 const reorder =
                   !offStaff && eng && Math.abs(dx) > 14
                     ? resolveStaffReorderTarget(
                         eng,
                         callbacksRef.current.arrangement.events,
                         evId,
-                        sx,
-                        sy,
+                        reorderX,
+                        reorderY,
                         world.x,
                         world.y,
                       )
@@ -1276,10 +1368,35 @@ export function CanvasStudioBoard({
         if (viewMode === "piano-roll") {
           drawPianoRollGridToCanvasIr(rec, pianoRollLayout, prTheme);
         } else if (isMultiPart && partLanes.length > 1) {
-          // Draw each stacked part lane (active tint, left part/instrument label, overlay, engraved staff)
+          // Draw each stacked part lane across all systems (active tint, left part/instrument label, overlay, engraved staff)
           partLanes.forEach((lane, idx) => {
+            const prevLane = idx > 0 ? partLanes[idx - 1] : undefined;
+            const isNewSystem = Boolean(prevLane && prevLane.systemIndex !== lane.systemIndex);
             const isLaneActive = lane.part.id === activePartId;
             const laneProfile = getPortableInstrumentProfile(lane.part.instrumentId);
+
+            // Crisp system separator + measure number label (e.g. "m. 5") when wrapping to a new system
+            if (isNewSystem) {
+              const sepY = lane.laneTop - SYSTEM_GAP / 2 - 2;
+              rec.beginPath();
+              rec.moveTo(scoreCardX + 14, sepY);
+              rec.lineTo(scoreCardX + CARD_WIDTH - 14, sepY);
+              rec.strokeStyle = dark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.14)";
+              rec.lineWidth = 1.2;
+              rec.stroke();
+
+              rec.font = `700 10px ${FONT}`;
+              rec.fillStyle = mutedCol;
+              rec.fillText(`m. ${lane.startMeasure + 1}`, lane.staffX, sepY + 12);
+            } else if (idx > 0) {
+              // Subtle divider line between stacked staves inside the same system
+              rec.beginPath();
+              rec.moveTo(scoreCardX + 14, lane.laneTop - PART_LANE_GAP / 2);
+              rec.lineTo(scoreCardX + CARD_WIDTH - 14, lane.laneTop - PART_LANE_GAP / 2);
+              rec.strokeStyle = dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.07)";
+              rec.lineWidth = 1;
+              rec.stroke();
+            }
 
             // Subtle tinted band for the currently active part
             if (isLaneActive) {
@@ -1301,17 +1418,7 @@ export function CanvasStudioBoard({
               rec.fill();
             }
 
-            // Subtle divider line between stacked staves
-            if (idx > 0) {
-              rec.beginPath();
-              rec.moveTo(scoreCardX + 14, lane.laneTop - PART_LANE_GAP / 2);
-              rec.lineTo(scoreCardX + CARD_WIDTH - 14, lane.laneTop - PART_LANE_GAP / 2);
-              rec.strokeStyle = dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.07)";
-              rec.lineWidth = 1;
-              rec.stroke();
-            }
-
-            // Left-gutter Part & Instrument Label (like a real multi-part score)
+            // Left-gutter Part & Instrument Label (repeated on each system like a real orchestral score)
             const labelMidY = lane.laneTop + lane.laneHeight * 0.5;
             const prevAlpha = rec.globalAlpha;
             if (lane.part.muted) rec.globalAlpha = 0.45;
@@ -1338,7 +1445,7 @@ export function CanvasStudioBoard({
             );
             rec.globalAlpha = prevAlpha;
 
-            // Engraved staff chrome (+ optional MIDI overlay) for this part
+            // Engraved staff chrome (+ optional MIDI overlay) for this part's system slice
             if (lane.engraved) {
               const lanePlayingEv =
                 isPlaying && !lane.part.muted
@@ -1370,19 +1477,26 @@ export function CanvasStudioBoard({
             }
           });
 
-          // Classic orchestral system bracket connecting the left edge of all stacked staves
-          const firstEng = partLanes[0];
-          const lastEng = partLanes[partLanes.length - 1];
-          if (firstEng && lastEng) {
+          // Draw one classic orchestral system bracket per wrapped system!
+          const systemsMap = new Map<number, EngravedPartLane[]>();
+          for (const lane of partLanes) {
+            const bucket = systemsMap.get(lane.systemIndex) ?? [];
+            bucket.push(lane);
+            systemsMap.set(lane.systemIndex, bucket);
+          }
+          for (const sysLanes of systemsMap.values()) {
+            const firstEng = sysLanes[0];
+            const lastEng = sysLanes[sysLanes.length - 1];
+            if (!firstEng || !lastEng) continue;
             const firstGroup = firstEng.engraved?.eventGroups[0];
             const lastGroup = lastEng.engraved?.eventGroups[0];
             const bracketX = firstEng.staffX - 6;
             const bracketTop = firstGroup
               ? firstEng.staffY + firstGroup.staffTop - 2
-              : firstEng.laneTop + 22;
+              : firstEng.laneTop + 20;
             const bracketBottom = lastGroup
               ? lastEng.staffY + lastGroup.staffBottom + 2
-              : lastEng.laneTop + lastEng.laneHeight - 22;
+              : lastEng.laneTop + lastEng.laneHeight - 20;
 
             rec.beginPath();
             rec.moveTo(bracketX + 6, bracketTop - 3);
@@ -1606,12 +1720,13 @@ export function CanvasStudioBoard({
           },
         );
       }
-    } else if (engraved) {
-      // Inactive stacked part lanes: clickable lane hit-target + clickable notes on the same score page
+    } else if (partLanes.some((l) => l.engraved !== null)) {
+      // Inactive stacked part lanes across all systems: clickable lane hit-targets + clickable notes on the same score page
       if (isMultiPart) {
         for (const lane of partLanes) {
           if (lane.part.id === activePartId || !lane.engraved) continue;
-          const laneHitId = `part-lane:${lane.part.id}`;
+          const sysSuffix = lane.systemIndex > 0 ? `@s${lane.systemIndex}` : "";
+          const laneHitId = `part-lane:${lane.part.id}${sysSuffix}`;
           nextDynamicIds.add(laneHitId);
           board.drawGroup(
             laneHitId,
@@ -1621,7 +1736,10 @@ export function CanvasStudioBoard({
             },
             {
               role: "button",
-              label: `Select ${lane.part.label} (${getPortableInstrumentProfile(lane.part.instrumentId).shortName})`,
+              label:
+                lane.systemIndex === 0
+                  ? `Select ${lane.part.label} (${getPortableInstrumentProfile(lane.part.instrumentId).shortName})`
+                  : `Select ${lane.part.label} system ${lane.systemIndex + 1}`,
               snap: false,
             },
           );
@@ -1645,7 +1763,7 @@ export function CanvasStudioBoard({
           };
 
           for (const group of lane.engraved.eventGroups) {
-            const pgid = `part-note:${lane.part.id}:${group.eventId}`;
+            const pgid = `part-note:${lane.part.id}:${group.eventId}${sysSuffix}`;
             nextDynamicIds.add(pgid);
             board.drawGroup(
               pgid,
@@ -1670,88 +1788,106 @@ export function CanvasStudioBoard({
         }
       }
 
+      // Active part lanes across ALL systems (so notes in System 1, System 2, ... are all fully interactive!)
       const activePartMuted = activeLane?.part.muted ?? false;
-      const scoreOpts = {
-        x: scoreX,
-        y: scoreY,
-        inkColor: activePartMuted ? mutedCol : textCol,
-        accentColor: isMultiPart && activeLane ? activeLane.part.color : accentCol,
-        playingColor: playingCol,
-        warnColor: warnCol,
-        dark,
-        selectedEventIds: selectedSet,
-        outOfRangeEventIds,
-        playingEventId: !activePartMuted ? playingEvent?.id : undefined,
-        dragPreview,
-      };
+      const seenActiveNoteIds = new Set<string>();
+      const seenResizeIds = new Set<string>();
 
-      for (const group of engraved.eventGroups) {
-        const gid = `canvas-note:${group.eventId}`;
-        nextDynamicIds.add(gid);
-        board.drawGroup(
-          gid,
-          (rec) => {
-            drawEngravedEventGroupToCanvasIr(rec, engraved, group, scoreOpts);
-          },
-          {
-            role: "button",
-            label:
-              group.kind === "note" && group.midi !== undefined
-                ? `Note ${noteName(group.midi)}`
-                : "Rest",
-            eventId: group.eventId,
-            pitchMidi: group.midi ?? null,
-            snap: false,
-          },
-        );
+      for (const lane of activePartLanes) {
+        const laneEng = lane.engraved;
+        if (!laneEng) continue;
+        const scoreOpts = {
+          x: lane.staffX,
+          y: lane.staffY,
+          inkColor: activePartMuted ? mutedCol : textCol,
+          accentColor: isMultiPart ? lane.part.color : accentCol,
+          playingColor: playingCol,
+          warnColor: warnCol,
+          dark,
+          selectedEventIds: selectedSet,
+          outOfRangeEventIds,
+          playingEventId: !activePartMuted ? playingEvent?.id : undefined,
+          dragPreview,
+        };
 
-        // Horizontal duration-span bar + right-edge resize anchor aligned to the note's true musical space on the staff
-        const isSelectedNote = selectedSet.has(group.eventId);
-        const isResizingThis = staffResize?.eventId === group.eventId;
-        if (isSelectedNote || isResizingThis) {
-          const span = computeEngravedEventDurationSpan(engraved, group.eventId, scoreX, scoreY);
-          if (span) {
-            const rid = `canvas-note-resize:${group.eventId}`;
-            nextDynamicIds.add(rid);
-            const handleW = 10;
-            const handleH = 18;
-            const hx = span.endX - handleW / 2;
-            const hy = span.y + span.height - handleH + 2;
-            board.drawGroup(
-              rid,
-              (rec) => {
-                // Subtle translucent horizontal duration-span bracket showing the exact space this note takes
-                rec.beginPath();
-                rec.roundRect(span.startX, span.y + span.height - 6, span.width, 6, 3);
-                rec.fillStyle = dark ? "rgba(142, 192, 255, 0.22)" : "rgba(27, 82, 147, 0.14)";
-                rec.fill();
+        for (const group of laneEng.eventGroups) {
+          const isContinuation = seenActiveNoteIds.has(group.eventId);
+          seenActiveNoteIds.add(group.eventId);
+          const gid = isContinuation
+            ? `canvas-note:${group.eventId}@s${lane.systemIndex}`
+            : `canvas-note:${group.eventId}`;
+          nextDynamicIds.add(gid);
+          board.drawGroup(
+            gid,
+            (rec) => {
+              drawEngravedEventGroupToCanvasIr(rec, laneEng, group, scoreOpts);
+            },
+            {
+              role: "button",
+              label:
+                group.kind === "note" && group.midi !== undefined
+                  ? `Note ${noteName(group.midi)}`
+                  : "Rest",
+              eventId: group.eventId,
+              pitchMidi: group.midi ?? null,
+              snap: false,
+            },
+          );
 
-                // Crisp right-edge duration anchor pill at span.endX
-                rec.beginPath();
-                rec.roundRect(hx, hy, handleW, handleH, 4);
-                rec.fillStyle = accentCol;
-                rec.fill();
-                rec.strokeStyle = "#ffffff";
-                rec.lineWidth = 1.3;
-                rec.stroke();
-
-                // Subtle vertical grip lines inside anchor
-                rec.beginPath();
-                rec.moveTo(hx + 3.6, hy + 4.5);
-                rec.lineTo(hx + 3.6, hy + handleH - 4.5);
-                rec.moveTo(hx + 6.4, hy + 4.5);
-                rec.lineTo(hx + 6.4, hy + handleH - 4.5);
-                rec.strokeStyle = "#ffffff";
-                rec.lineWidth = 1.1;
-                rec.stroke();
-              },
-              {
-                role: "button",
-                label: `Resize ${group.kind === "note" && group.midi !== undefined ? noteName(group.midi) : "Rest"} duration`,
-                eventId: group.eventId,
-                snap: false,
-              },
+          // Horizontal duration-span bar + right-edge resize anchor aligned to the note's true musical space on the staff
+          const isSelectedNote = selectedSet.has(group.eventId);
+          const isResizingThis = staffResize?.eventId === group.eventId;
+          if ((isSelectedNote || isResizingThis) && !seenResizeIds.has(group.eventId)) {
+            const span = computeEngravedEventDurationSpan(
+              laneEng,
+              group.eventId,
+              lane.staffX,
+              lane.staffY,
             );
+            if (span) {
+              seenResizeIds.add(group.eventId);
+              const rid = `canvas-note-resize:${group.eventId}`;
+              nextDynamicIds.add(rid);
+              const handleW = 10;
+              const handleH = 18;
+              const hx = span.endX - handleW / 2;
+              const hy = span.y + span.height - handleH + 2;
+              board.drawGroup(
+                rid,
+                (rec) => {
+                  // Subtle translucent horizontal duration-span bracket showing the exact space this note takes
+                  rec.beginPath();
+                  rec.roundRect(span.startX, span.y + span.height - 6, span.width, 6, 3);
+                  rec.fillStyle = dark ? "rgba(142, 192, 255, 0.22)" : "rgba(27, 82, 147, 0.14)";
+                  rec.fill();
+
+                  // Crisp right-edge duration anchor pill at span.endX
+                  rec.beginPath();
+                  rec.roundRect(hx, hy, handleW, handleH, 4);
+                  rec.fillStyle = accentCol;
+                  rec.fill();
+                  rec.strokeStyle = "#ffffff";
+                  rec.lineWidth = 1.3;
+                  rec.stroke();
+
+                  // Subtle vertical grip lines inside anchor
+                  rec.beginPath();
+                  rec.moveTo(hx + 3.6, hy + 4.5);
+                  rec.lineTo(hx + 3.6, hy + handleH - 4.5);
+                  rec.moveTo(hx + 6.4, hy + 4.5);
+                  rec.lineTo(hx + 6.4, hy + handleH - 4.5);
+                  rec.strokeStyle = "#ffffff";
+                  rec.lineWidth = 1.1;
+                  rec.stroke();
+                },
+                {
+                  role: "button",
+                  label: `Resize ${group.kind === "note" && group.midi !== undefined ? noteName(group.midi) : "Rest"} duration`,
+                  eventId: group.eventId,
+                  snap: false,
+                },
+              );
+            }
           }
         }
       }
@@ -1766,8 +1902,16 @@ export function CanvasStudioBoard({
             drawPianoRollPlayheadToCanvasIr(rec, pianoRollLayout, playheadBeat, playingCol);
           } else {
             const tick = playheadBeat * CANONICAL_PPQ;
+            const measureTicks = Math.max(1, measureTicksForMeter(arrangement.meter));
+            const currentMeasure = Math.floor(tick / measureTicks);
             for (const lane of partLanes) {
               if (!lane.engraved || lane.part.muted) continue;
+              if (
+                isMultiPart &&
+                (currentMeasure < lane.startMeasure || currentMeasure >= lane.endMeasure)
+              ) {
+                continue;
+              }
               const lanePlaying = findActiveEventAtBeat(lane.part.arrangement, playheadBeat);
               if (!lanePlaying) continue;
               const activeGroup: EngravedEventVectorGroup | undefined =
@@ -1797,13 +1941,19 @@ export function CanvasStudioBoard({
         }
 
         // Live horizontal duration-stretch/shrink ghost when dragging a staff note's duration anchor
-        if (staffResize && engraved) {
-          const span = computeEngravedEventDurationSpan(
-            engraved,
-            staffResize.eventId,
-            scoreX,
-            scoreY,
-          );
+        if (staffResize) {
+          const resizeLane =
+            activePartLanes.find((l) =>
+              l.engraved?.primaryGroupByEventId.has(staffResize.eventId),
+            ) ?? activeLane;
+          const span = resizeLane?.engraved
+            ? computeEngravedEventDurationSpan(
+                resizeLane.engraved,
+                staffResize.eventId,
+                resizeLane.staffX,
+                resizeLane.staffY,
+              )
+            : null;
           if (span) {
             const gx = span.startX;
             const gy = span.y;
@@ -2089,6 +2239,7 @@ export function CanvasStudioBoard({
     arrangement,
     parts,
     partLanes,
+    activePartLanes,
     activeLane,
     isMultiPart,
     activePartId,
