@@ -116,14 +116,27 @@ export function computeSkeuomorphicHitZones(
     const all = profile.allPlacements();
     for (let hole = 1; hole <= holeCount; hole++) {
       const blowOut = all.find((p) => p.hole === hole && p.breath === "blow" && p.slide !== "in");
+      const drawOut = all.find((p) => p.hole === hole && p.breath === "draw" && p.slide !== "in");
+      const hx = holesStartX + (hole - 1) * holeSlotW + 2;
+      const hw = holeSlotW - 4;
+      const halfH = holeH * 0.5;
       zones.push({
-        id: `hole-${hole}`,
-        label: `Harmonica hole ${hole} (${noteName(blowOut?.pitchMidi ?? 60)})`,
+        id: `hole-${hole}-blow`,
+        label: `Harmonica hole ${hole} blow (${noteName(blowOut?.pitchMidi ?? 60)})`,
         pitchMidi: blowOut?.pitchMidi ?? 60,
-        x: holesStartX + (hole - 1) * holeSlotW + 2,
+        x: hx,
         y: holeY,
-        w: holeSlotW - 4,
-        h: holeH,
+        w: hw,
+        h: halfH,
+      });
+      zones.push({
+        id: `hole-${hole}-draw`,
+        label: `Harmonica hole ${hole} draw (${noteName(drawOut?.pitchMidi ?? (blowOut?.pitchMidi ?? 60) + 2)})`,
+        pitchMidi: drawOut?.pitchMidi ?? (blowOut?.pitchMidi ?? 60) + 2,
+        x: hx,
+        y: holeY + halfH,
+        w: hw,
+        h: halfH,
       });
     }
   } else if (profile.family === "melodica") {

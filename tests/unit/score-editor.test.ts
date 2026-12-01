@@ -19,11 +19,16 @@ import {
 import { CANONICAL_PPQ } from "../../src/score-editor/editorTypes";
 import {
   parseEditorProjectJson,
+  parseStudioProjectJson,
   serializeArrangementToAbc,
   serializeArrangementToMidi,
   serializeArrangementToMusicXml,
   serializeCanonicalArrangementJson,
   serializeEditorProjectJson,
+  serializeMultiPartProjectJson,
+  serializeMultiPartToAbc,
+  serializeMultiPartToMidi,
+  serializeMultiPartToMusicXml,
 } from "../../src/score-editor/serialization";
 import { analyzeHarmonicaRange, validateArrangement } from "../../src/score-editor/validation";
 import { importMidi, stableStringify } from "../../src/score-import/core";
@@ -378,5 +383,71 @@ describe("EditableArrangement domain and reversible command system", () => {
     sel = selectAdjacentEvent(events, sel, 1, false);
     expect(sel.selectedIds).toEqual([events[3]!.id]);
     expect(CANONICAL_PPQ).toBe(960);
+  });
+
+  test("serializes multi-part MIDI, MusicXML 4.0, multi-voice ABC, and round-trips v2 multi-part JSON", async () => {
+    const src1 = await makeFixtureProject([64, 65, 67, 69]);
+    const src2 = await makeFixtureProject([55, 60, 55, 48]);
+    const proj1 = createEditableArrangementFromCandidate(src1);
+    const proj2 = createEditableArrangementFromCandidate(src2);
+
+    const exportParts = [
+      {
+        id: "part-1",
+        label: "Lead",
+        color: "#1b5293",
+        instrumentId: "harmonica-c12",
+        muted: false,
+        arrangement: proj1.arrangement,
+      },
+      {
+        id: "part-2",
+        label: "Harmony",
+        color: "#15803d",
+        instrumentId: "kalimba-41c",
+        muted: true,
+        arrangement: proj2.arrangement,
+      },
+    ];
+
+    // Multi-track MIDI with GM instrument program numbers
+    const midiBytes = serializeMultiPartToMidi(exportParts);
+    const parsedMidi = new Midi(midiBytes);
+    expect(parsedMidi.tracks).toHaveLength(2);
+    expect(parsedMidi.tracks[0]!.instrument.number).toBe(22); // Harmonica
+    expect(parsedMidi.tracks[1]!.instrument.number).toBe(108); // Kalimba
+    expect(parsedMidi.tracks[0]!.notes).toHaveLength(4);
+    expect(parsedMidi.tracks[1]!.notes).toHaveLength(4);
+
+    // Multi-part MusicXML 4.0
+    const xml = serializeMultiPartToMusicXml(exportParts);
+    expect(xml).toContain('<score-part id="P1"><part-name>Lead</part-name></score-part>');
+    expect(xml).toContain('<score-part id="P2"><part-name>Harmony</part-name></score-part>');
+    expect(xml).toContain('<part id="P1">');
+    expect(xml).toContain('<part id="P2">');
+
+    // Multi-voice ABC
+    const abc = serializeMultiPartToAbc(exportParts);
+    expect(abc).toContain("%%score [1 2]");
+    expect(abc).toContain('V:1 name="Lead"');
+    expect(abc).toContain('V:2 name="Harmony"');
+
+    // v2 multi-part JSON round-trip (preserving instrument bindings and mute state)
+    const v2Json = serializeMultiPartProjectJson(
+      [
+        { ...exportParts[0]!, project: proj1 },
+        { ...exportParts[1]!, project: proj2 },
+      ],
+      "part-2",
+    );
+    const reloaded = parseStudioProjectJson(v2Json);
+    expect(reloaded.version).toBe(2);
+    if (reloaded.version === 2) {
+      expect(reloaded.file.activePartId).toBe("part-2");
+      expect(reloaded.file.parts).toHaveLength(2);
+      expect(reloaded.file.parts[0]!.instrumentId).toBe("harmonica-c12");
+      expect(reloaded.file.parts[1]!.instrumentId).toBe("kalimba-41c");
+      expect(reloaded.file.parts[1]!.muted).toBe(true);
+    }
   });
 });

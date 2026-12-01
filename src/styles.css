@@ -3787,6 +3787,48 @@ textarea {
   background: rgba(128, 128, 128, 0.16);
 }
 
+.studio-part-solo-btn {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--muted);
+}
+
+.studio-part-solo-btn.active {
+  background: #f59e0b;
+  color: #ffffff;
+}
+
+.studio-part-rename-input {
+  width: 82px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--mode-accent);
+  background: var(--surface-1);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  outline: none;
+}
+
+.edit-pill-collapse-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.canvas-floating-edit-pill.collapsed {
+  padding: 4px 10px;
+}
+
 .studio-part-remove-btn {
   font-size: 15px;
   font-weight: 700;

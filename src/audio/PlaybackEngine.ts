@@ -463,7 +463,7 @@ function buildSynthesizedVoice(
   const canFilter = typeof context.createBiquadFilter === "function";
 
   if (family === "kalimba") {
-    // Plucked spring-steel tine: warm fundamental + 2.756x free-bar metallic overtone + natural decay
+    // Plucked spring-steel tine: warm fundamental + 2.756x bar mode + 5.404x brief pluck ping + mahogany box resonance
     const fundamental = context.createOscillator();
     fundamental.type = "sine";
     fundamental.frequency.value = freq;
@@ -472,47 +472,78 @@ function buildSynthesizedVoice(
     overtone.type = "sine";
     overtone.frequency.value = freq * 2.756;
     const overtoneGain = context.createGain();
-    overtoneGain.gain.setValueAtTime(0.14, start);
-    overtoneGain.gain.exponentialRampToValueAtTime(0.001, start + 0.14);
+    overtoneGain.gain.setValueAtTime(0.18, start);
+    overtoneGain.gain.exponentialRampToValueAtTime(0.001, start + 0.16);
+
+    const pluckPing = context.createOscillator();
+    pluckPing.type = "sine";
+    pluckPing.frequency.value = Math.min(8500, freq * 5.404);
+    const pingGain = context.createGain();
+    pingGain.gain.setValueAtTime(0.08, start);
+    pingGain.gain.exponentialRampToValueAtTime(0.001, start + 0.032);
 
     if (canFilter) {
+      const boxRes = context.createBiquadFilter();
+      boxRes.type = "peaking";
+      boxRes.frequency.value = 340;
+      boxRes.Q.value = 1.8;
+      boxRes.gain.value = 4.5;
+
       const body = context.createBiquadFilter();
       body.type = "lowpass";
-      body.frequency.value = Math.min(4200, freq * 5);
-      fundamental.connect(body);
+      body.frequency.value = Math.min(4800, freq * 5.5);
+
+      fundamental.connect(boxRes);
       overtone.connect(overtoneGain);
-      overtoneGain.connect(body);
+      overtoneGain.connect(boxRes);
+      pluckPing.connect(pingGain);
+      pingGain.connect(boxRes);
+      boxRes.connect(body);
       body.connect(masterGain);
     } else {
       fundamental.connect(masterGain);
       overtone.connect(overtoneGain);
       overtoneGain.connect(masterGain);
+      pluckPing.connect(pingGain);
+      pingGain.connect(masterGain);
     }
 
     masterGain.gain.setValueAtTime(0.0001, start);
-    masterGain.gain.linearRampToValueAtTime(0.32, start + 0.006);
-    const decayEnd = end !== undefined ? Math.max(start + 0.45, end + 0.28) : start + 1.1;
+    masterGain.gain.linearRampToValueAtTime(0.34, start + 0.005);
+    const decayEnd = end !== undefined ? Math.max(start + 0.5, end + 0.34) : start + 1.25;
     masterGain.gain.exponentialRampToValueAtTime(0.001, decayEnd);
-    return { source: fundamental, extraSources: [overtone] };
+    return { source: fundamental, extraSources: [overtone, pluckPing] };
   }
 
   if (family === "melodica") {
-    // Free-reed breath keyboard: gently detuned saw + triangle through warm reed filter
+    // Free-reed breath keyboard: gently detuned saw + triangle + nasal reed formant + warm breath envelope
     const reed1 = context.createOscillator();
     reed1.type = "sawtooth";
     reed1.frequency.value = freq;
 
     const reed2 = context.createOscillator();
     reed2.type = "triangle";
-    reed2.frequency.value = freq * 1.0025;
+    reed2.frequency.value = freq * 1.003;
 
     if (canFilter) {
+      const formant = context.createBiquadFilter();
+      formant.type = "peaking";
+      formant.frequency.value = Math.min(1800, Math.max(850, freq * 2.2));
+      formant.Q.value = 2.4;
+      formant.gain.value = 5;
+
       const filter = context.createBiquadFilter();
       filter.type = "lowpass";
-      filter.frequency.value = Math.min(2400, Math.max(950, freq * 3.2));
-      filter.Q.value = 1.6;
-      reed1.connect(filter);
-      reed2.connect(filter);
+      filter.frequency.setValueAtTime(Math.min(3000, Math.max(1200, freq * 4.2)), start);
+      filter.frequency.exponentialRampToValueAtTime(
+        Math.min(2200, Math.max(900, freq * 2.9)),
+        start + 0.18,
+      );
+      filter.Q.value = 1.3;
+
+      reed1.connect(formant);
+      reed2.connect(formant);
+      formant.connect(filter);
       filter.connect(masterGain);
     } else {
       reed1.connect(masterGain);
@@ -520,51 +551,70 @@ function buildSynthesizedVoice(
     }
 
     masterGain.gain.setValueAtTime(0.0001, start);
-    masterGain.gain.linearRampToValueAtTime(0.17, start + 0.026);
+    masterGain.gain.linearRampToValueAtTime(0.18, start + 0.028);
     if (end !== undefined) {
-      const releaseAt = Math.max(start + 0.03, end - 0.05);
-      masterGain.gain.setValueAtTime(0.17, releaseAt);
+      const releaseAt = Math.max(start + 0.032, end - 0.05);
+      masterGain.gain.setValueAtTime(0.18, releaseAt);
       masterGain.gain.exponentialRampToValueAtTime(0.001, end + 0.09);
     }
     return { source: reed1, extraSources: [reed2] };
   }
 
   if (family === "pontic-lyra") {
-    // Bowed fretless string: sawtooth + resonant wooden body + subtle bow vibrato
+    // Bowed fretless string: sawtooth + harmonic shimmer + wooden body formants + expressive bow vibrato
     const stringOsc = context.createOscillator();
     stringOsc.type = "sawtooth";
     stringOsc.frequency.value = freq;
 
+    const shimmer = context.createOscillator();
+    shimmer.type = "triangle";
+    shimmer.frequency.value = freq * 2.001;
+    const shimmerGain = context.createGain();
+    shimmerGain.gain.value = 0.22;
+
     const vibrato = context.createOscillator();
     vibrato.type = "sine";
-    vibrato.frequency.value = 5.4;
+    vibrato.frequency.value = 5.6;
     const vibratoDepth = context.createGain();
-    vibratoDepth.gain.value = freq * 0.007;
+    vibratoDepth.gain.setValueAtTime(0.0001, start);
+    vibratoDepth.gain.linearRampToValueAtTime(freq * 0.0085, start + 0.14);
     vibrato.connect(vibratoDepth);
     vibratoDepth.connect(stringOsc.frequency);
 
     if (canFilter) {
+      const bodyLow = context.createBiquadFilter();
+      bodyLow.type = "peaking";
+      bodyLow.frequency.value = 440;
+      bodyLow.Q.value = 2.0;
+      bodyLow.gain.value = 4;
+
       const body = context.createBiquadFilter();
       body.type = "bandpass";
-      body.frequency.value = Math.min(2000, Math.max(700, freq * 2.1));
-      body.Q.value = 1.4;
-      stringOsc.connect(body);
+      body.frequency.value = Math.min(2200, Math.max(760, freq * 2.2));
+      body.Q.value = 1.3;
+
+      stringOsc.connect(bodyLow);
+      shimmer.connect(shimmerGain);
+      shimmerGain.connect(bodyLow);
+      bodyLow.connect(body);
       body.connect(masterGain);
     } else {
       stringOsc.connect(masterGain);
+      shimmer.connect(shimmerGain);
+      shimmerGain.connect(masterGain);
     }
 
     masterGain.gain.setValueAtTime(0.0001, start);
-    masterGain.gain.linearRampToValueAtTime(0.24, start + 0.055);
+    masterGain.gain.linearRampToValueAtTime(0.25, start + 0.055);
     if (end !== undefined) {
       const releaseAt = Math.max(start + 0.06, end - 0.06);
-      masterGain.gain.setValueAtTime(0.24, releaseAt);
-      masterGain.gain.exponentialRampToValueAtTime(0.001, end + 0.1);
+      masterGain.gain.setValueAtTime(0.25, releaseAt);
+      masterGain.gain.exponentialRampToValueAtTime(0.001, end + 0.11);
     }
-    return { source: stringOsc, extraSources: [vibrato] };
+    return { source: stringOsc, extraSources: [shimmer, vibrato] };
   }
 
-  // MIDI Keyboard / Piano: crisp hammer attack + warm triangle/harmonic decay
+  // MIDI Keyboard / Piano: hammer-struck fundamental + 2nd/3rd harmonics through brightness-decay lowpass
   const osc1 = context.createOscillator();
   osc1.type = "triangle";
   osc1.frequency.value = freq;
@@ -572,21 +622,43 @@ function buildSynthesizedVoice(
   osc2.type = "sine";
   osc2.frequency.value = freq * 2;
   const osc2Gain = context.createGain();
-  osc2Gain.gain.setValueAtTime(0.12, start);
-  osc2Gain.gain.exponentialRampToValueAtTime(0.001, start + 0.35);
+  osc2Gain.gain.setValueAtTime(0.16, start);
+  osc2Gain.gain.exponentialRampToValueAtTime(0.001, start + 0.36);
 
-  osc1.connect(masterGain);
-  osc2.connect(osc2Gain);
-  osc2Gain.connect(masterGain);
+  const osc3 = context.createOscillator();
+  osc3.type = "sine";
+  osc3.frequency.value = freq * 3;
+  const osc3Gain = context.createGain();
+  osc3Gain.gain.setValueAtTime(0.06, start);
+  osc3Gain.gain.exponentialRampToValueAtTime(0.001, start + 0.16);
+
+  if (canFilter) {
+    const lp = context.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(Math.min(5600, freq * 7), start);
+    lp.frequency.exponentialRampToValueAtTime(Math.min(2200, freq * 2.8), start + 0.28);
+    osc1.connect(lp);
+    osc2.connect(osc2Gain);
+    osc2Gain.connect(lp);
+    osc3.connect(osc3Gain);
+    osc3Gain.connect(lp);
+    lp.connect(masterGain);
+  } else {
+    osc1.connect(masterGain);
+    osc2.connect(osc2Gain);
+    osc2Gain.connect(masterGain);
+    osc3.connect(osc3Gain);
+    osc3Gain.connect(masterGain);
+  }
 
   masterGain.gain.setValueAtTime(0.0001, start);
-  masterGain.gain.linearRampToValueAtTime(0.26, start + 0.008);
+  masterGain.gain.linearRampToValueAtTime(0.27, start + 0.007);
   if (end !== undefined) {
     const releaseAt = Math.max(start + 0.02, end - 0.06);
-    masterGain.gain.exponentialRampToValueAtTime(0.12, releaseAt);
-    masterGain.gain.exponentialRampToValueAtTime(0.001, end + 0.12);
+    masterGain.gain.exponentialRampToValueAtTime(0.13, releaseAt);
+    masterGain.gain.exponentialRampToValueAtTime(0.001, end + 0.13);
   }
-  return { source: osc1, extraSources: [osc2] };
+  return { source: osc1, extraSources: [osc2, osc3] };
 }
 
 function nearestZone(zones: readonly SampleZone[], midi: number): SampleZone | undefined {

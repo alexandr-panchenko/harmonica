@@ -552,3 +552,301 @@ export function parseEditorProjectJson(rawJson: string): EditableArrangementProj
     settingsHash,
   };
 }
+
+export interface MultiPartScoreExportPart {
+  readonly id: string;
+  readonly label: string;
+  readonly color?: string;
+  readonly instrumentId: string;
+  readonly muted?: boolean;
+  readonly solo?: boolean;
+  readonly arrangement: EditableArrangement;
+}
+
+export interface MultiPartProjectPartEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly color: string;
+  readonly instrumentId: string;
+  readonly muted: boolean;
+  readonly solo?: boolean;
+  readonly project: EditableArrangementProject;
+}
+
+export interface MultiPartProjectFile {
+  readonly schemaVersion: 2;
+  readonly activePartId: string;
+  readonly parts: readonly MultiPartProjectPartEntry[];
+}
+
+function gmProgramForInstrumentId(instrumentId: string): number {
+  if (instrumentId.startsWith("harmonica")) return 22; // Harmonica
+  if (instrumentId.startsWith("kalimba")) return 108; // Kalimba
+  if (instrumentId.startsWith("melodica")) return 21; // Accordion / Reed
+  if (instrumentId.startsWith("pontic")) return 110; // Fiddle / Bowed string
+  return 0; // Acoustic Grand Piano
+}
+
+function addArrangementEventsToMidiTrack(
+  track: ReturnType<Midi["addTrack"]>,
+  arrangement: EditableArrangement,
+): void {
+  let activeNote: { midi: number; startTick: number; durationTick: number } | null = null;
+  for (const e of arrangement.events) {
+    if (e.kind !== "note" || e.midi === undefined) {
+      if (activeNote) {
+        track.addNote({
+          midi: activeNote.midi,
+          ticks: activeNote.startTick,
+          durationTicks: activeNote.durationTick,
+          velocity: 0.8,
+        });
+        activeNote = null;
+      }
+      continue;
+    }
+    if (activeNote && e.tieIn && activeNote.midi === e.midi) {
+      activeNote.durationTick += e.durationTick;
+    } else {
+      if (activeNote) {
+        track.addNote({
+          midi: activeNote.midi,
+          ticks: activeNote.startTick,
+          durationTicks: activeNote.durationTick,
+          velocity: 0.8,
+        });
+      }
+      activeNote = {
+        midi: e.midi,
+        startTick: e.startTick,
+        durationTick: e.durationTick,
+      };
+    }
+    if (!e.tieOut && activeNote) {
+      track.addNote({
+        midi: activeNote.midi,
+        ticks: activeNote.startTick,
+        durationTicks: activeNote.durationTick,
+        velocity: 0.8,
+      });
+      activeNote = null;
+    }
+  }
+  if (activeNote) {
+    track.addNote({
+      midi: activeNote.midi,
+      ticks: activeNote.startTick,
+      durationTicks: activeNote.durationTick,
+      velocity: 0.8,
+    });
+  }
+}
+
+export function serializeMultiPartToMidi(parts: readonly MultiPartScoreExportPart[]): Uint8Array {
+  if (parts.length <= 1 && parts[0]) {
+    return serializeArrangementToMidi(parts[0].arrangement);
+  }
+  const first = parts[0]?.arrangement;
+  const midi = new Midi();
+  midi.header.fromJSON({
+    ...midi.header.toJSON(),
+    ppq: CANONICAL_PPQ,
+    name: first?.title ?? "Multi-Instrument Score",
+    tempos: [{ ticks: 0, bpm: first?.tempoQpm ?? 100 }],
+    timeSignatures: [
+      {
+        ticks: 0,
+        timeSignature: [first?.meter.numerator ?? 4, first?.meter.denominator ?? 4],
+      },
+    ],
+  });
+  parts.forEach((part, idx) => {
+    const track = midi.addTrack();
+    track.name = `${part.label} (${part.instrumentId})`;
+    track.channel = idx % 16;
+    track.instrument.number = gmProgramForInstrumentId(part.instrumentId);
+    addArrangementEventsToMidiTrack(track, part.arrangement);
+  });
+  return new Uint8Array(midi.toArray());
+}
+
+export function serializeMultiPartToAbc(parts: readonly MultiPartScoreExportPart[]): string {
+  if (parts.length <= 1 && parts[0]) {
+    return serializeArrangementToAbc(parts[0].arrangement);
+  }
+  const first = parts[0]?.arrangement;
+  if (!first) return "";
+  const keySuffix = first.key.mode && first.key.mode.toLowerCase() === "minor" ? "m" : "";
+  const scoreIds = parts.map((_, idx) => idx + 1).join(" ");
+  const header = [
+    "X:1",
+    `T:${first.title || "Multi-Instrument Score"}`,
+    ...(first.composer ? [`C:${first.composer}`] : []),
+    `M:${first.meter.numerator}/${first.meter.denominator}`,
+    "L:1/16",
+    `Q:1/4=${first.tempoQpm}`,
+    `%%score [${scoreIds}]`,
+    `K:${first.key.tonic || "C"}${keySuffix}`,
+  ];
+  const maxMeasures = Math.max(1, ...parts.map((p) => getArrangementMeasureCount(p.arrangement)));
+  const voiceBlocks = parts.map((part, idx) => {
+    const body = serializeArrangementToAbcWithMap(part.arrangement, {
+      startMeasure: 0,
+      endMeasure: maxMeasures,
+      showTempo: false,
+      showMeter: false,
+    })
+      .abc.split("\n")
+      .filter((line) => !/^(X|T|C|M|L|Q|K):/.test(line) && line.trim().length > 0)
+      .join("\n");
+    const safeName = part.label.replace(/"/g, "'");
+    return `V:${idx + 1} name="${safeName}"\n${body}`;
+  });
+  return `${header.join("\n")}\n${voiceBlocks.join("\n")}\n`;
+}
+
+function buildMusicXmlMeasuresForArrangement(arrangement: EditableArrangement): string {
+  const segments = buildMeasureAlignedSegments(arrangement);
+  const measures = new Map<number, SerializedSegment[]>();
+  for (const seg of segments) {
+    const list = measures.get(seg.measureIndex) ?? [];
+    list.push(seg);
+    measures.set(seg.measureIndex, list);
+  }
+  if (measures.size === 0) {
+    measures.set(0, []);
+  }
+  const keyName = `${arrangement.key.tonic}${arrangement.key.mode === "minor" ? "m" : ""}`;
+  const fifths = KEY_FIFTHS[keyName] ?? KEY_FIFTHS[arrangement.key.tonic] ?? 0;
+  const sortedIndices = [...measures.keys()].sort((a, b) => a - b);
+  return sortedIndices
+    .map((mIndex, idx) => {
+      const attrs =
+        idx === 0
+          ? `<attributes><divisions>${CANONICAL_PPQ}</divisions><key><fifths>${fifths}</fifths><mode>${escapeXml(arrangement.key.mode || "major")}</mode></key><time><beats>${arrangement.meter.numerator}</beats><beat-type>${arrangement.meter.denominator}</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes><direction placement="above"><sound tempo="${arrangement.tempoQpm}"/></direction>`
+          : "";
+      const notesXml = (measures.get(mIndex) ?? [])
+        .map((seg) => {
+          const { type, dots } = xmlNoteTypeAndDots(seg.durationTick);
+          const dotXml = "<dot/>".repeat(dots);
+          if (seg.kind === "rest") {
+            return `<note><rest/><duration>${seg.durationTick}</duration><voice>1</voice><type>${type}</type>${dotXml}</note>`;
+          }
+          const w =
+            seg.writtenPitch ??
+            writtenPitchFromMidiAndPolicy(seg.midi ?? 60, arrangement.key.prefer);
+          const alterXml =
+            w.accidental === "sharp"
+              ? "<alter>1</alter>"
+              : w.accidental === "flat"
+                ? "<alter>-1</alter>"
+                : "";
+          const accXml =
+            w.accidental === "sharp"
+              ? "<accidental>sharp</accidental>"
+              : w.accidental === "flat"
+                ? "<accidental>flat</accidental>"
+                : w.accidental === "natural"
+                  ? "<accidental>natural</accidental>"
+                  : "";
+          const tieXml = `${seg.tieEnd ? '<tie type="stop"/>' : ""}${seg.tieStart ? '<tie type="start"/>' : ""}`;
+          const notationsXml =
+            seg.tieEnd || seg.tieStart
+              ? `<notations>${seg.tieEnd ? '<tied type="stop"/>' : ""}${seg.tieStart ? '<tied type="start"/>' : ""}</notations>`
+              : "";
+          return `<note><pitch><step>${w.step}</step>${alterXml}<octave>${w.octave}</octave></pitch><duration>${seg.durationTick}</duration>${tieXml}<voice>1</voice><type>${type}</type>${dotXml}${accXml}${notationsXml}</note>`;
+        })
+        .join("");
+      return `<measure number="${mIndex + 1}">${attrs}${notesXml}</measure>`;
+    })
+    .join("");
+}
+
+export function serializeMultiPartToMusicXml(parts: readonly MultiPartScoreExportPart[]): string {
+  if (parts.length <= 1 && parts[0]) {
+    return serializeArrangementToMusicXml(parts[0].arrangement);
+  }
+  const first = parts[0]?.arrangement;
+  if (!first) return "";
+  const creatorXml = first.composer
+    ? `<identification><creator type="composer">${escapeXml(first.composer)}</creator></identification>`
+    : "";
+  const partListXml = parts
+    .map(
+      (part, idx) =>
+        `<score-part id="P${idx + 1}"><part-name>${escapeXml(part.label)}</part-name></score-part>`,
+    )
+    .join("");
+  const partsXml = parts
+    .map(
+      (part, idx) =>
+        `<part id="P${idx + 1}">${buildMusicXmlMeasuresForArrangement(part.arrangement)}</part>`,
+    )
+    .join("");
+
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n<score-partwise version="4.0"><work><work-title>${escapeXml(first.title)}</work-title></work>${creatorXml}<part-list>${partListXml}</part-list>${partsXml}</score-partwise>\n`;
+}
+
+export function serializeMultiPartProjectJson(
+  parts: readonly MultiPartProjectPartEntry[],
+  activePartId: string,
+): string {
+  if (parts.length <= 1 && parts[0]) {
+    return serializeEditorProjectJson(parts[0].project);
+  }
+  const payload: MultiPartProjectFile = {
+    schemaVersion: 2,
+    activePartId,
+    parts,
+  };
+  return `${stableStringify(payload)}\n`;
+}
+
+export function parseStudioProjectJson(
+  rawJson: string,
+):
+  | { readonly version: 1; readonly project: EditableArrangementProject }
+  | { readonly version: 2; readonly file: MultiPartProjectFile } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    throw new Error("Malformed JSON in project file.");
+  }
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("Invalid project file payload.");
+  }
+  const obj = parsed as { schemaVersion?: unknown; activePartId?: unknown; parts?: unknown };
+  if (obj.schemaVersion === 2 && Array.isArray(obj.parts) && obj.parts.length > 0) {
+    const validatedParts: MultiPartProjectPartEntry[] = obj.parts.map((entry, idx) => {
+      const e = entry as Partial<MultiPartProjectPartEntry>;
+      if (!e || !e.project) {
+        throw new Error(`Invalid part entry #${idx + 1} in v2 project file.`);
+      }
+      const validatedProj = parseEditorProjectJson(JSON.stringify(e.project));
+      return {
+        id: typeof e.id === "string" && e.id ? e.id : `part-${idx + 1}`,
+        label: typeof e.label === "string" && e.label ? e.label : `Part ${idx + 1}`,
+        color: typeof e.color === "string" && e.color ? e.color : "#1b5293",
+        instrumentId:
+          typeof e.instrumentId === "string" && e.instrumentId ? e.instrumentId : "harmonica-c12",
+        muted: Boolean(e.muted),
+        solo: Boolean(e.solo),
+        project: validatedProj,
+      };
+    });
+    const activeId =
+      typeof obj.activePartId === "string" && validatedParts.some((p) => p.id === obj.activePartId)
+        ? obj.activePartId
+        : validatedParts[0]!.id;
+    return {
+      version: 2,
+      file: {
+        schemaVersion: 2,
+        activePartId: activeId,
+        parts: validatedParts,
+      },
+    };
+  }
+  return { version: 1, project: parseEditorProjectJson(rawJson) };
+}

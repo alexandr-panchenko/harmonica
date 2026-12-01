@@ -49,6 +49,7 @@ import {
   computePianoRollLayout,
   drawDraggableNoteTokenToCanvasIr,
   drawPianoRollBarToCanvasIr,
+  drawPianoRollGhostPartsToCanvasIr,
   drawPianoRollGridToCanvasIr,
   drawPianoRollKeyToCanvasIr,
   drawPianoRollPlayheadToCanvasIr,
@@ -81,6 +82,7 @@ export interface CanvasStudioBoardProps {
   readonly activeInstrumentIds: readonly PortableInstrumentId[];
   readonly playbackInstrumentId: PortableInstrumentId;
   readonly viewMode: ScoreViewMode;
+  readonly layoutMode?: "stack" | "side";
   readonly selectedEventIds: readonly string[];
   readonly outOfRangeEventIds: ReadonlySet<string>;
   readonly playheadBeat: number | undefined;
@@ -196,6 +198,7 @@ export function CanvasStudioBoard({
   activeInstrumentIds,
   playbackInstrumentId,
   viewMode,
+  layoutMode = "stack",
   selectedEventIds,
   outOfRangeEventIds,
   playheadBeat,
@@ -210,6 +213,7 @@ export function CanvasStudioBoard({
   onAuditionNote,
 }: CanvasStudioBoardProps) {
   const [trayAccidental, setTrayAccidental] = useState<"flat" | "natural" | "sharp">("natural");
+  const [editPillCollapsed, setEditPillCollapsed] = useState(false);
   const [dragPreview, setDragPreview] = useState<{
     eventId: string;
     deltaSteps: number;
@@ -478,16 +482,22 @@ export function CanvasStudioBoard({
           : 210;
   const scoreCardH = TITLE_BAR_H + scoreContentH;
 
-  const pianoRollLayout: PianoRollLayout = useMemo(
-    () =>
-      computePianoRollLayout(arrangement, {
+  const pianoRollLayout: PianoRollLayout = useMemo(() => {
+    const ghostArrs =
+      parts.length > 1
+        ? parts.filter((p) => p.id !== activePartId).map((p) => p.arrangement)
+        : undefined;
+    return computePianoRollLayout(
+      arrangement,
+      {
         x: scoreCardX + 12,
         y: scoreCardY + TITLE_BAR_H + 10,
         width: CARD_WIDTH - 24,
         height: PIANO_ROLL_CONTENT_H - 20,
-      }),
-    [arrangement, scoreCardX, scoreCardY],
-  );
+      },
+      ghostArrs,
+    );
+  }, [activePartId, arrangement, parts, scoreCardX, scoreCardY]);
 
   const callbacksRef = useRef({
     arrangement,
@@ -1367,6 +1377,13 @@ export function CanvasStudioBoard({
 
         if (viewMode === "piano-roll") {
           drawPianoRollGridToCanvasIr(rec, pianoRollLayout, prTheme);
+          if (parts.length > 1) {
+            drawPianoRollGhostPartsToCanvasIr(
+              rec,
+              pianoRollLayout,
+              parts.filter((p) => p.id !== activePartId),
+            );
+          }
         } else if (isMultiPart && partLanes.length > 1) {
           // Draw each stacked part lane across all systems (active tint, left part/instrument label, overlay, engraved staff)
           partLanes.forEach((lane, idx) => {
@@ -2057,7 +2074,7 @@ export function CanvasStudioBoard({
     const allHitZones: TaggedInstrumentHitZone[] = [];
     const allPillActions: InstrumentPillActionHit[] = [];
     const canRemoveAny = activeProfiles.length > 1;
-    let autoCursorY = instCardY;
+    let autoCursorY = layoutMode === "side" ? scoreCardY : instCardY;
     const selectedBeat =
       selectedEvent !== undefined ? selectedEvent.startTick / CANONICAL_PPQ : undefined;
 
@@ -2102,8 +2119,11 @@ export function CanvasStudioBoard({
           ? `${prefix} · ${isPlaying ? "Playing" : "Selected"} ${noteName(instTargetMidi)}${placement ? ` · ${placement.label}` : " · Out of range"}`
           : `${prefix} · Press keys to input · Drag to move`;
 
-      const baseX = CARD_X + offset.x;
+      const baseX = (layoutMode === "side" ? scoreCardX + CARD_WIDTH + 32 : CARD_X) + offset.x;
       const baseY = autoCursorY + offset.y;
+      const drawX =
+        skeuoSpec && layoutMode === "stack" ? baseX + (CARD_WIDTH - skeuoSpec.width) / 2 : baseX;
+      const drawY = baseY + 30;
       const instGroupId = `card-instrument:${profile.id}`;
       nextDynamicIds.add(instGroupId);
 
@@ -2111,8 +2131,6 @@ export function CanvasStudioBoard({
         instGroupId,
         (rec) => {
           if (skeuoSpec && skeuoImage) {
-            const drawX = baseX + (CARD_WIDTH - skeuoSpec.width) / 2;
-            const drawY = baseY + 30;
             drawSkeuomorphicInstrumentToCanvasIr(rec, {
               profile,
               spec: skeuoSpec,
@@ -2163,8 +2181,6 @@ export function CanvasStudioBoard({
       );
 
       if (skeuoSpec && skeuoImage) {
-        const drawX = baseX + (CARD_WIDTH - skeuoSpec.width) / 2;
-        const drawY = baseY + 30;
         const ctrl = computeInstrumentPillControls(
           skeuoSpec,
           drawX,
@@ -2244,6 +2260,7 @@ export function CanvasStudioBoard({
     isMultiPart,
     activePartId,
     viewMode,
+    layoutMode,
     engraved,
     pianoRollLayout,
     scoreCardX,
@@ -2471,14 +2488,25 @@ export function CanvasStudioBoard({
         })}
       </aside>
 
-      {/* Contextual Floating Edit Pill (bottom-center) — only what you need to edit the selected note/part */}
+      {/* Contextual Floating Edit Pill (bottom-center) — collapsible so it never blocks lower systems */}
       {selectedEvent && (
         <div
-          className="canvas-floating-edit-pill"
+          className={`canvas-floating-edit-pill ${editPillCollapsed ? "collapsed" : ""}`}
           role="toolbar"
           aria-label="Selected note editor"
           data-testid="canvas-floating-edit-pill"
         >
+          <button
+            type="button"
+            className="edit-pill-collapse-btn"
+            data-testid="canvas-edit-pill-toggle"
+            aria-label={editPillCollapsed ? "Expand note editor" : "Collapse note editor"}
+            title={editPillCollapsed ? "Expand note editor" : "Collapse note editor"}
+            onClick={() => setEditPillCollapsed((c) => !c)}
+          >
+            {editPillCollapsed ? "▴" : "▾"}
+          </button>
+
           <span className="edit-pill-readout" data-testid="canvas-selected-readout">
             <strong>
               {selectedEvent.kind === "note"
@@ -2491,199 +2519,203 @@ export function CanvasStudioBoard({
             )}
           </span>
 
-          <div className="edit-pill-group" role="group" aria-label="Pitch">
-            <button
-              type="button"
-              title="Step pitch up (↑)"
-              disabled={selectedEvent.kind !== "note"}
-              onClick={() =>
-                onExecuteCommand({
-                  type: "move-pitch-diatonically",
-                  eventId: selectedEvent.id,
-                  deltaSteps: 1,
-                })
-              }
-            >
-              ↑
-            </button>
-            <button
-              type="button"
-              title="Step pitch down (↓)"
-              disabled={selectedEvent.kind !== "note"}
-              onClick={() =>
-                onExecuteCommand({
-                  type: "move-pitch-diatonically",
-                  eventId: selectedEvent.id,
-                  deltaSteps: -1,
-                })
-              }
-            >
-              ↓
-            </button>
-            <button
-              type="button"
-              title="Flat (b)"
-              aria-label="Flat"
-              disabled={selectedEvent.kind !== "note"}
-              className={selectedAccidental === "flat" ? "active" : ""}
-              onClick={() => applyAccidentalToSelected("flat")}
-            >
-              ♭
-            </button>
-            <button
-              type="button"
-              title="Natural (n)"
-              aria-label="Natural"
-              disabled={selectedEvent.kind !== "note"}
-              className={selectedAccidental === "natural" ? "active" : ""}
-              onClick={() => applyAccidentalToSelected("natural")}
-            >
-              ♮
-            </button>
-            <button
-              type="button"
-              title="Sharp (#)"
-              aria-label="Sharp"
-              disabled={selectedEvent.kind !== "note"}
-              className={selectedAccidental === "sharp" ? "active" : ""}
-              onClick={() => applyAccidentalToSelected("sharp")}
-            >
-              ♯
-            </button>
-            <button
-              type="button"
-              title="Shift octave down"
-              onClick={() =>
-                onExecuteCommand({
-                  type: "shift-octave",
-                  eventIds: [...selectedEventIds],
-                  octaves: -1,
-                })
-              }
-            >
-              −8va
-            </button>
-            <button
-              type="button"
-              title="Shift octave up"
-              onClick={() =>
-                onExecuteCommand({
-                  type: "shift-octave",
-                  eventIds: [...selectedEventIds],
-                  octaves: 1,
-                })
-              }
-            >
-              +8va
-            </button>
-          </div>
+          {!editPillCollapsed && (
+            <>
+              <div className="edit-pill-group" role="group" aria-label="Pitch">
+                <button
+                  type="button"
+                  title="Step pitch up (↑)"
+                  disabled={selectedEvent.kind !== "note"}
+                  onClick={() =>
+                    onExecuteCommand({
+                      type: "move-pitch-diatonically",
+                      eventId: selectedEvent.id,
+                      deltaSteps: 1,
+                    })
+                  }
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  title="Step pitch down (↓)"
+                  disabled={selectedEvent.kind !== "note"}
+                  onClick={() =>
+                    onExecuteCommand({
+                      type: "move-pitch-diatonically",
+                      eventId: selectedEvent.id,
+                      deltaSteps: -1,
+                    })
+                  }
+                >
+                  ↓
+                </button>
+                <button
+                  type="button"
+                  title="Flat (b)"
+                  aria-label="Flat"
+                  disabled={selectedEvent.kind !== "note"}
+                  className={selectedAccidental === "flat" ? "active" : ""}
+                  onClick={() => applyAccidentalToSelected("flat")}
+                >
+                  ♭
+                </button>
+                <button
+                  type="button"
+                  title="Natural (n)"
+                  aria-label="Natural"
+                  disabled={selectedEvent.kind !== "note"}
+                  className={selectedAccidental === "natural" ? "active" : ""}
+                  onClick={() => applyAccidentalToSelected("natural")}
+                >
+                  ♮
+                </button>
+                <button
+                  type="button"
+                  title="Sharp (#)"
+                  aria-label="Sharp"
+                  disabled={selectedEvent.kind !== "note"}
+                  className={selectedAccidental === "sharp" ? "active" : ""}
+                  onClick={() => applyAccidentalToSelected("sharp")}
+                >
+                  ♯
+                </button>
+                <button
+                  type="button"
+                  title="Shift octave down"
+                  onClick={() =>
+                    onExecuteCommand({
+                      type: "shift-octave",
+                      eventIds: [...selectedEventIds],
+                      octaves: -1,
+                    })
+                  }
+                >
+                  −8va
+                </button>
+                <button
+                  type="button"
+                  title="Shift octave up"
+                  onClick={() =>
+                    onExecuteCommand({
+                      type: "shift-octave",
+                      eventIds: [...selectedEventIds],
+                      octaves: 1,
+                    })
+                  }
+                >
+                  +8va
+                </button>
+              </div>
 
-          <div className="edit-pill-group" role="group" aria-label="Duration">
-            {DURATION_PRESETS.filter((p) =>
-              ["1/1", "1/2", "1/4", "1/8", "1/16"].includes(p.id),
-            ).map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                className={selectedEvent.durationTick === preset.ticks ? "active" : ""}
-                title={preset.label}
-                onClick={() =>
-                  onExecuteCommand({
-                    type: "set-duration",
-                    eventId: selectedEvent.id,
-                    durationTick: preset.ticks,
-                  })
-                }
-              >
-                {preset.shortLabel}
-              </button>
-            ))}
-            <button
-              type="button"
-              disabled={!canTie}
-              className={selectedEvent.tieOut ? "active" : ""}
-              title="Toggle tie to next note"
-              onClick={() =>
-                onExecuteCommand({
-                  type: "toggle-tie",
-                  eventId: selectedEvent.id,
-                })
-              }
-            >
-              Tie
-            </button>
-          </div>
+              <div className="edit-pill-group" role="group" aria-label="Duration">
+                {DURATION_PRESETS.filter((p) =>
+                  ["1/1", "1/2", "1/4", "1/8", "1/16"].includes(p.id),
+                ).map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className={selectedEvent.durationTick === preset.ticks ? "active" : ""}
+                    title={preset.label}
+                    onClick={() =>
+                      onExecuteCommand({
+                        type: "set-duration",
+                        eventId: selectedEvent.id,
+                        durationTick: preset.ticks,
+                      })
+                    }
+                  >
+                    {preset.shortLabel}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={!canTie}
+                  className={selectedEvent.tieOut ? "active" : ""}
+                  title="Toggle tie to next note"
+                  onClick={() =>
+                    onExecuteCommand({
+                      type: "toggle-tie",
+                      eventId: selectedEvent.id,
+                    })
+                  }
+                >
+                  Tie
+                </button>
+              </div>
 
-          <div className="edit-pill-group" role="group" aria-label="Structure">
-            <button
-              type="button"
-              title="Convert between Note and Rest (R)"
-              onClick={() =>
-                onExecuteCommand({
-                  type: "convert-note-rest",
-                  eventId: selectedEvent.id,
-                  targetKind: selectedEvent.kind === "note" ? "rest" : "note",
-                })
-              }
-            >
-              {selectedEvent.kind === "note" ? "→ Rest" : "→ Note"}
-            </button>
-            <button
-              type="button"
-              title="Insert note after"
-              onClick={() =>
-                onExecuteCommand({
-                  type: "insert-event",
-                  targetEventId: selectedEvent.id,
-                  placement: "after",
-                  kind: "note",
-                  durationTick: selectedEvent.durationTick,
-                  midi: selectedEvent.midi ?? 60,
-                })
-              }
-            >
-              + Note
-            </button>
-            <button
-              type="button"
-              disabled={!canSplit}
-              title="Split selected event in half"
-              onClick={() =>
-                onExecuteCommand({
-                  type: "split-event",
-                  eventId: selectedEvent.id,
-                })
-              }
-            >
-              Split
-            </button>
-            <button
-              type="button"
-              disabled={!canMerge}
-              title="Merge selected events"
-              onClick={() =>
-                onExecuteCommand({
-                  type: "merge-events",
-                  eventIds: [...selectedEventIds],
-                })
-              }
-            >
-              Merge
-            </button>
-            <button
-              type="button"
-              title="Delete selected event (Delete)"
-              onClick={() =>
-                onExecuteCommand({
-                  type: "delete-event",
-                  eventId: selectedEvent.id,
-                  policy: "close-gap",
-                })
-              }
-            >
-              Delete
-            </button>
-          </div>
+              <div className="edit-pill-group" role="group" aria-label="Structure">
+                <button
+                  type="button"
+                  title="Convert between Note and Rest (R)"
+                  onClick={() =>
+                    onExecuteCommand({
+                      type: "convert-note-rest",
+                      eventId: selectedEvent.id,
+                      targetKind: selectedEvent.kind === "note" ? "rest" : "note",
+                    })
+                  }
+                >
+                  {selectedEvent.kind === "note" ? "→ Rest" : "→ Note"}
+                </button>
+                <button
+                  type="button"
+                  title="Insert note after"
+                  onClick={() =>
+                    onExecuteCommand({
+                      type: "insert-event",
+                      targetEventId: selectedEvent.id,
+                      placement: "after",
+                      kind: "note",
+                      durationTick: selectedEvent.durationTick,
+                      midi: selectedEvent.midi ?? 60,
+                    })
+                  }
+                >
+                  + Note
+                </button>
+                <button
+                  type="button"
+                  disabled={!canSplit}
+                  title="Split selected event in half"
+                  onClick={() =>
+                    onExecuteCommand({
+                      type: "split-event",
+                      eventId: selectedEvent.id,
+                    })
+                  }
+                >
+                  Split
+                </button>
+                <button
+                  type="button"
+                  disabled={!canMerge}
+                  title="Merge selected events"
+                  onClick={() =>
+                    onExecuteCommand({
+                      type: "merge-events",
+                      eventIds: [...selectedEventIds],
+                    })
+                  }
+                >
+                  Merge
+                </button>
+                <button
+                  type="button"
+                  title="Delete selected event (Delete)"
+                  onClick={() =>
+                    onExecuteCommand({
+                      type: "delete-event",
+                      eventId: selectedEvent.id,
+                      policy: "close-gap",
+                    })
+                  }
+                >
+                  Delete
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>
