@@ -375,10 +375,22 @@ test("multi-instrument score parts tie instruments to parts and play in sync", a
   await expect(page.getByTestId("studio-instrument-select")).toHaveValue("kalimba-41c");
   await expect(page.getByTestId("dock-inst-kalimba-41c")).toHaveAttribute("aria-pressed", "true");
 
-  // Switch back to Part 1 -> playback instrument syncs back to Part 1's Harmonica
-  await page.getByTestId("studio-part-tab-part-1").click();
+  // Both Part 1 AND Part 2 staves are rendered simultaneously on the same score page!
+  const part1NotesOnPage = page.locator('[role="button"][aria-label^="Part 1 Note "]');
+  const activePart2Notes = page.locator('[role="button"][aria-label^="Note "]');
+  await expect(part1NotesOnPage).toHaveCount(15);
+  await expect(activePart2Notes).toHaveCount(7);
+
+  // Clicking directly on Part 1's stacked staff on the score page activates Part 1!
+  const part1Lane = page.getByRole("button", { name: /^Select Part 1 / });
+  await expect(part1Lane).toHaveCount(1);
+  const part1Box = await part1Lane.boundingBox();
+  expect(part1Box).not.toBeNull();
+  await page.mouse.click(part1Box!.x + 36, part1Box!.y + part1Box!.height / 2);
   await expect(page.getByTestId("studio-part-tab-part-1")).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByTestId("studio-instrument-select")).toHaveValue("harmonica-c12");
+  // Now Part 2's notes remain visible on the same page right below Part 1!
+  await expect(page.locator('[role="button"][aria-label^="Part 2 Note "]')).toHaveCount(7);
 
   // Mute and unmute Part 2
   const muteBtn = page.getByTestId("studio-part-mute-part-2");
@@ -387,10 +399,10 @@ test("multi-instrument score parts tie instruments to parts and play in sync", a
   await muteBtn.click();
   await expect(muteBtn).toHaveAttribute("aria-pressed", "false");
 
-  // Play all unmuted parts together in sync, capture screenshot, then stop cleanly
+  // Play all unmuted parts together in sync (both staves show live playheads), capture screenshot, then stop cleanly
   await page.getByTestId("studio-play-btn").click();
   await page.waitForTimeout(450);
-  await page.screenshot({ path: "/tmp/canvas-studio-multi-part.png" });
+  await page.screenshot({ path: "/tmp/canvas-studio-stacked-multipart.png" });
   await page.getByTestId("studio-play-btn").click();
 
   // Remove Part 2 cleanly
