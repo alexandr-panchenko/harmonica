@@ -117,41 +117,103 @@ export function buildMeasureAlignedSegments(arrangement: EditableArrangement): S
   return segments;
 }
 
+export interface AbcSerializationOptions {
+  readonly startMeasure?: number;
+  readonly endMeasure?: number;
+  readonly showTempo?: boolean;
+  readonly showMeter?: boolean;
+}
+
+/**
+ * Returns the total number of measures occupied by an arrangement (minimum 1).
+ */
+export function getArrangementMeasureCount(arrangement: EditableArrangement): number {
+  const measureTicks = Math.max(1, measureTicksForMeter(arrangement.meter));
+  let maxEndTick = 0;
+  for (const ev of arrangement.events) {
+    const end = Math.max(0, Math.round(ev.startTick)) + Math.max(1, Math.round(ev.durationTick));
+    if (end > maxEndTick) maxEndTick = end;
+  }
+  return Math.max(1, Math.ceil(maxEndTick / measureTicks));
+}
+
 export function serializeArrangementToAbcWithMap(
   arrangement: EditableArrangement,
+  options?: AbcSerializationOptions,
 ): AbcSerializationResult {
-  const segments = buildMeasureAlignedSegments(arrangement);
+  const allSegments = buildMeasureAlignedSegments(arrangement);
+  const hasRange = options?.startMeasure !== undefined && options?.endMeasure !== undefined;
+  const startMeasure = hasRange ? Math.max(0, Math.floor(options.startMeasure ?? 0)) : 0;
+  const endMeasure = hasRange
+    ? Math.max(startMeasure + 1, Math.floor(options.endMeasure ?? startMeasure + 1))
+    : -1;
+
+  const segments = hasRange
+    ? allSegments.filter((seg) => seg.measureIndex >= startMeasure && seg.measureIndex < endMeasure)
+    : allSegments;
+
   const writtenTokenEventIds: string[] = [];
-  const measures = new Map<number, string[]>();
+  const measures = new Map<number, { tokens: string[]; eventIds: string[] }>();
 
   for (const seg of segments) {
     const pitchToken = formatAbcPitchToken(seg);
     const durToken = formatAbcDurationUnits(seg.durationTick, 240);
     const tieSuffix = seg.kind === "note" && seg.tieStart ? "-" : "";
     const token = `${pitchToken}${durToken}${tieSuffix}`;
-    const list = measures.get(seg.measureIndex) ?? [];
-    list.push(token);
-    measures.set(seg.measureIndex, list);
-    writtenTokenEventIds.push(seg.eventId);
+    const entry = measures.get(seg.measureIndex) ?? { tokens: [], eventIds: [] };
+    entry.tokens.push(token);
+    entry.eventIds.push(seg.eventId);
+    measures.set(seg.measureIndex, entry);
   }
 
-  const sortedMeasureIndices = [...measures.keys()].sort((a, b) => a - b);
-  const bodyMeasures = sortedMeasureIndices.map((idx) => `${measures.get(idx)!.join(" ")} |`);
+  const measureTicks = Math.max(1, measureTicksForMeter(arrangement.meter));
+  const wholeBarRestToken = `z${formatAbcDurationUnits(measureTicks, 240)}`;
+
+  let bodyMeasures: string[];
+  if (hasRange) {
+    bodyMeasures = [];
+    for (let m = startMeasure; m < endMeasure; m++) {
+      const entry = measures.get(m);
+      if (entry && entry.tokens.length > 0) {
+        bodyMeasures.push(`${entry.tokens.join(" ")} |`);
+        writtenTokenEventIds.push(...entry.eventIds);
+      } else {
+        // Non-editable whole-measure rest placeholder so shorter parts align bar-for-bar with longer parts
+        bodyMeasures.push(`${wholeBarRestToken} |`);
+        writtenTokenEventIds.push("");
+      }
+    }
+  } else {
+    const sortedMeasureIndices = [...measures.keys()].sort((a, b) => a - b);
+    bodyMeasures = [];
+    for (const idx of sortedMeasureIndices) {
+      const entry = measures.get(idx)!;
+      bodyMeasures.push(`${entry.tokens.join(" ")} |`);
+      writtenTokenEventIds.push(...entry.eventIds);
+    }
+  }
 
   const lines: string[] = [];
-  for (let i = 0; i < bodyMeasures.length; i += 4) {
-    lines.push(bodyMeasures.slice(i, i + 4).join(" "));
+  if (hasRange) {
+    // Keep the requested measure slice on a single system line
+    lines.push(bodyMeasures.join(" "));
+  } else {
+    for (let i = 0; i < bodyMeasures.length; i += 4) {
+      lines.push(bodyMeasures.slice(i, i + 4).join(" "));
+    }
   }
 
   const keySuffix =
     arrangement.key.mode && arrangement.key.mode.toLowerCase() === "minor" ? "m" : "";
+  const showMeter = options?.showMeter !== false;
+  const showTempo = options?.showTempo !== false;
   const header = [
     "X:1",
     `T:${arrangement.title || "Untitled arrangement"}`,
     ...(arrangement.composer ? [`C:${arrangement.composer}`] : []),
-    `M:${arrangement.meter.numerator}/${arrangement.meter.denominator}`,
+    ...(showMeter ? [`M:${arrangement.meter.numerator}/${arrangement.meter.denominator}`] : []),
     "L:1/16",
-    `Q:1/4=${arrangement.tempoQpm}`,
+    ...(showTempo ? [`Q:1/4=${arrangement.tempoQpm}`] : []),
     `K:${arrangement.key.tonic || "C"}${keySuffix}`,
   ];
 
