@@ -312,7 +312,7 @@ export function ScoreImportWorkbench() {
   );
 
   const handleSelectPart = useCallback(
-    (partId: string) => {
+    (partId: string, eventId?: string) => {
       const target = parts.find((p) => p.id === partId);
       if (!target) return;
       setActivePartId(target.id);
@@ -320,8 +320,10 @@ export function ScoreImportWorkbench() {
       setActiveInstrumentIds((prev) =>
         prev.includes(target.instrumentId) ? prev : [...prev, target.instrumentId],
       );
-      const firstEv = target.project.arrangement.events[0];
-      setSelection(firstEv ? selectSingleEvent(firstEv.id) : { selectedIds: [] });
+      const targetEv =
+        (eventId ? target.project.arrangement.events.find((e) => e.id === eventId) : undefined) ??
+        target.project.arrangement.events[0];
+      setSelection(targetEv ? selectSingleEvent(targetEv.id) : { selectedIds: [] });
     },
     [parts],
   );
@@ -1261,6 +1263,7 @@ export function ScoreImportWorkbench() {
             dark={isDark}
             onToggleInstrument={handleToggleInstrument}
             onSelectPlaybackInstrument={handleSelectPlaybackInstrument}
+            onSelectPart={handleSelectPart}
             onSelectEvent={(evId, shiftKey) => {
               setOpenMenu(null);
               setSelection((prev) =>
