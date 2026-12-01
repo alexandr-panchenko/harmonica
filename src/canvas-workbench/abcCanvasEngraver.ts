@@ -406,7 +406,7 @@ export function engraveArrangementToCanvasIrVectors(
       staffwidth: staffWidth,
       scale,
       ...(isSlice
-        ? {}
+        ? { format: { stretchlast: 1 } }
         : {
             wrap: {
               minSpacing: 1.8,

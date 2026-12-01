@@ -31,11 +31,12 @@ import {
 } from "../score-editor/editorTypes";
 import {
   editableArrangementToMelody,
-  parseEditorProjectJson,
+  parseStudioProjectJson,
   serializeArrangementToAbc,
-  serializeArrangementToMidi,
-  serializeArrangementToMusicXml,
-  serializeEditorProjectJson,
+  serializeMultiPartProjectJson,
+  serializeMultiPartToAbc,
+  serializeMultiPartToMidi,
+  serializeMultiPartToMusicXml,
 } from "../score-editor/serialization";
 import { importMidi, importScore, type Project } from "./core";
 
@@ -52,6 +53,7 @@ interface StudioPart {
   readonly color: string;
   readonly instrumentId: PortableInstrumentId;
   readonly muted: boolean;
+  readonly solo?: boolean;
   readonly project: EditableArrangementProject;
 }
 
@@ -170,6 +172,9 @@ export function ScoreImportWorkbench() {
   const [playbackInstrumentId, setPlaybackInstrumentId] =
     useState<PortableInstrumentId>("harmonica-c12");
   const [viewMode, setViewMode] = useState<ScoreViewMode>("staff");
+  const [layoutMode, setLayoutMode] = useState<"stack" | "side">("stack");
+  const [editingPartId, setEditingPartId] = useState<string | null>(null);
+  const [editingLabel, setEditingLabel] = useState("");
   const [selection, setSelection] = useState<EditorSelectionState>({ selectedIds: [] });
 
   // Playback state (drives live playhead on engraved abcjs canvas + live instrument animation)
@@ -245,6 +250,55 @@ export function ScoreImportWorkbench() {
     [stopPlayback],
   );
 
+  const loadAllCandidatesAsParts = useCallback(
+    (imported: Project) => {
+      stopPlayback();
+      const nonEmpty = imported.candidates
+        .filter((c) => (c.metrics.noteCount ?? 0) > 0)
+        .slice(0, 6);
+      if (nonEmpty.length === 0) return;
+      const defaultOrder: PortableInstrumentId[] = [
+        "harmonica-c12",
+        "melodica-37",
+        "kalimba-41c",
+        "pontic-lyra",
+        "harmonica-c10",
+        "midi-keyboard",
+      ];
+      const nextMap = new Map<string, EditorCommandHistory>();
+      const nextParts: StudioPart[] = [];
+      const nextInstIds: PortableInstrumentId[] = [];
+      nonEmpty.forEach((cand, idx) => {
+        const editable = createEditableArrangementFromCandidate(imported, cand.id);
+        const partId = `part-${idx + 1}`;
+        const instId = defaultOrder[idx % defaultOrder.length]!;
+        nextMap.set(partId, new EditorCommandHistory(editable));
+        if (!nextInstIds.includes(instId)) nextInstIds.push(instId);
+        nextParts.push({
+          id: partId,
+          label: cand.label ? cand.label.slice(0, 22) : `Part ${idx + 1}`,
+          color: PART_COLORS[idx % PART_COLORS.length]!,
+          instrumentId: instId,
+          muted: false,
+          project: editable,
+        });
+      });
+      historiesRef.current = nextMap;
+      nextPartSeqRef.current = nextParts.length + 1;
+      setProject(imported);
+      setSelectedCandidateId(nonEmpty[0]!.id);
+      setParts(nextParts);
+      setActivePartId(nextParts[0]!.id);
+      setActiveInstrumentIds(nextInstIds);
+      setPlaybackInstrumentId(nextParts[0]!.instrumentId);
+      const firstEv = nextParts[0]!.project.arrangement.events[0];
+      setSelection(firstEv ? selectSingleEvent(firstEv.id) : { selectedIds: [] });
+      setRevisionTick((t) => t + 1);
+      setStatusMessage(`Loaded ${nextParts.length} tracks as stacked Parts`);
+    },
+    [stopPlayback],
+  );
+
   // Immediately load a clean starter melody on first open so canvas is live and ready
   useEffect(() => {
     let cancelled = false;
@@ -266,6 +320,8 @@ export function ScoreImportWorkbench() {
   const arrangement = editorProject?.arrangement;
   const activeHistory = activePart ? historiesRef.current.get(activePart.id) : undefined;
 
+  const anySolo = useMemo(() => parts.some((p) => p.solo), [parts]);
+
   const partViews = useMemo<StudioScorePartView[]>(
     () =>
       parts.map((p) => ({
@@ -273,10 +329,10 @@ export function ScoreImportWorkbench() {
         label: p.label,
         color: p.color,
         instrumentId: p.instrumentId,
-        muted: p.muted,
+        muted: anySolo ? !p.solo : p.muted,
         arrangement: p.project.arrangement,
       })),
-    [parts],
+    [anySolo, parts],
   );
 
   const activeInstrument = useMemo(
@@ -342,7 +398,25 @@ export function ScoreImportWorkbench() {
   );
 
   const handleTogglePartMute = useCallback((partId: string) => {
-    setParts((prev) => prev.map((p) => (p.id === partId ? { ...p, muted: !p.muted } : p)));
+    setParts((prev) =>
+      prev.map((p) => (p.id === partId ? { ...p, muted: !p.muted, solo: false } : p)),
+    );
+  }, []);
+
+  const handleTogglePartSolo = useCallback((partId: string) => {
+    setParts((prev) =>
+      prev.map((p) =>
+        p.id === partId ? { ...p, solo: !p.solo, muted: !p.solo ? false : p.muted } : p,
+      ),
+    );
+  }, []);
+
+  const handleRenamePart = useCallback((partId: string, nextLabel: string) => {
+    const trimmed = nextLabel.trim();
+    if (!trimmed) return;
+    setParts((prev) =>
+      prev.map((p) => (p.id === partId ? { ...p, label: trimmed.slice(0, 24) } : p)),
+    );
   }, []);
 
   const handleAddPart = useCallback(async () => {
@@ -534,8 +608,11 @@ export function ScoreImportWorkbench() {
         return;
       }
 
-      // Multi-instrument synchronized playback across all unmuted parts
-      const unmutedParts = parts.filter((p) => !p.muted && p.project.arrangement.events.length > 0);
+      // Multi-instrument synchronized playback across all soloed (or unmuted) parts
+      const hasSolo = parts.some((p) => p.solo);
+      const unmutedParts = parts.filter(
+        (p) => (hasSolo ? Boolean(p.solo) : !p.muted) && p.project.arrangement.events.length > 0,
+      );
       const playableParts = unmutedParts.length > 0 ? unmutedParts : activePart ? [activePart] : [];
       if (playableParts.length === 0) return;
 
@@ -765,8 +842,46 @@ export function ScoreImportWorkbench() {
       try {
         if (file.name.toLowerCase().endsWith(".json")) {
           const text = await file.text();
-          const parsed = parseEditorProjectJson(text);
+          const parsedResult = parseStudioProjectJson(text);
           stopPlayback();
+          if (parsedResult.version === 2) {
+            const loaded = parsedResult.file;
+            const firstProj = loaded.parts[0]!.project;
+            setProject(firstProj.sourceProject);
+            setSelectedCandidateId(firstProj.sourceCandidateId);
+            const nextMap = new Map<string, EditorCommandHistory>();
+            const nextInsts: PortableInstrumentId[] = [];
+            const nextParts: StudioPart[] = loaded.parts.map((entry) => {
+              nextMap.set(entry.id, new EditorCommandHistory(entry.project));
+              if (!nextInsts.includes(entry.instrumentId)) {
+                nextInsts.push(entry.instrumentId);
+              }
+              return {
+                id: entry.id,
+                label: entry.label,
+                color: entry.color,
+                instrumentId: entry.instrumentId,
+                muted: entry.muted,
+                project: entry.project,
+              };
+            });
+            historiesRef.current = nextMap;
+            nextPartSeqRef.current = nextParts.length + 1;
+            setParts(nextParts);
+            setActivePartId(loaded.activePartId);
+            const activeLoaded =
+              nextParts.find((p) => p.id === loaded.activePartId) ?? nextParts[0]!;
+            setActiveInstrumentIds(nextInsts.length > 0 ? nextInsts : ["harmonica-c12"]);
+            setPlaybackInstrumentId(activeLoaded.instrumentId);
+            const firstEv = activeLoaded.project.arrangement.events[0];
+            setSelection(firstEv ? selectSingleEvent(firstEv.id) : { selectedIds: [] });
+            setRevisionTick((t) => t + 1);
+            setStatusMessage(
+              `Loaded ${activeLoaded.project.arrangement.title} (${nextParts.length} parts)`,
+            );
+            return;
+          }
+          const parsed = parsedResult.project;
           setProject(parsed.sourceProject);
           setSelectedCandidateId(parsed.sourceCandidateId);
           const partId = "part-1";
@@ -910,19 +1025,29 @@ export function ScoreImportWorkbench() {
           </div>
 
           {project && project.candidates.length > 1 && (
-            <select
-              aria-label="Select track or candidate"
-              data-testid="studio-candidate-select"
-              className="studio-select"
-              value={selectedCandidateId}
-              onChange={(e) => loadEditableProject(project, e.target.value)}
-            >
-              {project.candidates.map((cand) => (
-                <option key={cand.id} value={cand.id}>
-                  {cand.label} ({cand.metrics.noteCount} notes)
-                </option>
-              ))}
-            </select>
+            <>
+              <select
+                aria-label="Select track or candidate"
+                data-testid="studio-candidate-select"
+                className="studio-select"
+                value={selectedCandidateId}
+                onChange={(e) => loadEditableProject(project, e.target.value)}
+              >
+                {project.candidates.map((cand) => (
+                  <option key={cand.id} value={cand.id}>
+                    {cand.label} ({cand.metrics.noteCount} notes)
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                data-testid="studio-load-all-parts-btn"
+                title="Load all tracks from this file as stacked ensemble Parts"
+                onClick={() => loadAllCandidatesAsParts(project)}
+              >
+                + All Tracks
+              </button>
+            </>
           )}
         </div>
 
@@ -1070,13 +1195,15 @@ export function ScoreImportWorkbench() {
                 <button type="button" className="primary" onClick={openInSongPractice}>
                   Open in Song Practice →
                 </button>
-                <div className="studio-popover-divider">Download</div>
+                <div className="studio-popover-divider">
+                  {parts.length > 1 ? `Download (${parts.length} Parts)` : "Download"}
+                </div>
                 <button
                   type="button"
                   onClick={() =>
                     downloadBlob(
                       `${arrangement.title}.abc`,
-                      serializeArrangementToAbc(arrangement),
+                      serializeMultiPartToAbc(partViews),
                       "text/plain",
                     )
                   }
@@ -1088,7 +1215,7 @@ export function ScoreImportWorkbench() {
                   onClick={() =>
                     downloadBlob(
                       `${arrangement.title}.mid`,
-                      serializeArrangementToMidi(arrangement),
+                      serializeMultiPartToMidi(partViews),
                       "audio/midi",
                     )
                   }
@@ -1100,7 +1227,7 @@ export function ScoreImportWorkbench() {
                   onClick={() =>
                     downloadBlob(
                       `${arrangement.title}.musicxml`,
-                      serializeArrangementToMusicXml(arrangement),
+                      serializeMultiPartToMusicXml(partViews),
                       "application/vnd.recordare.musicxml+xml",
                     )
                   }
@@ -1112,7 +1239,7 @@ export function ScoreImportWorkbench() {
                   onClick={() =>
                     downloadBlob(
                       `${arrangement.title}.harmonica-project.json`,
-                      serializeEditorProjectJson(editorProject),
+                      serializeMultiPartProjectJson(parts, activePart?.id ?? activePartId),
                       "application/json",
                     )
                   }
@@ -1122,6 +1249,20 @@ export function ScoreImportWorkbench() {
               </div>
             )}
           </div>
+
+          <button
+            type="button"
+            data-testid="studio-layout-toggle-btn"
+            className={layoutMode === "side" ? "active" : ""}
+            title={
+              layoutMode === "side"
+                ? "Switch to stacked layout (instruments below score)"
+                : "Switch to side-by-side layout (instruments beside score)"
+            }
+            onClick={() => setLayoutMode((m) => (m === "stack" ? "side" : "stack"))}
+          >
+            {layoutMode === "side" ? "⊟ Stack" : "◫ Side"}
+          </button>
 
           <button
             type="button"
@@ -1152,28 +1293,60 @@ export function ScoreImportWorkbench() {
           <div className="studio-parts-list">
             {parts.map((part) => {
               const isSelected = part.id === (activePart?.id ?? activePartId);
+              const isEffectivelyMuted = anySolo ? !part.solo : part.muted;
+              const isEditingThis = editingPartId === part.id;
               return (
                 <div
                   key={part.id}
                   className={`studio-part-chip ${isSelected ? "active" : ""} ${
-                    part.muted ? "muted" : ""
+                    isEffectivelyMuted ? "muted" : ""
                   }`}
                   data-testid={`studio-part-chip-${part.id}`}
                 >
-                  <button
-                    type="button"
-                    className="studio-part-select-btn"
-                    data-testid={`studio-part-tab-${part.id}`}
-                    aria-pressed={isSelected}
-                    onClick={() => handleSelectPart(part.id)}
-                  >
-                    <span
-                      className="studio-part-dot"
-                      style={{ backgroundColor: part.color }}
-                      aria-hidden="true"
+                  {isEditingThis ? (
+                    <input
+                      type="text"
+                      className="studio-part-rename-input"
+                      data-testid={`studio-part-rename-input-${part.id}`}
+                      aria-label={`Rename ${part.label}`}
+                      value={editingLabel}
+                      autoFocus
+                      maxLength={24}
+                      onChange={(e) => setEditingLabel(e.target.value)}
+                      onBlur={() => {
+                        handleRenamePart(part.id, editingLabel);
+                        setEditingPartId(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          handleRenamePart(part.id, editingLabel);
+                          setEditingPartId(null);
+                        } else if (e.key === "Escape") {
+                          setEditingPartId(null);
+                        }
+                      }}
                     />
-                    <span className="studio-part-name">{part.label}</span>
-                  </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="studio-part-select-btn"
+                      data-testid={`studio-part-tab-${part.id}`}
+                      aria-pressed={isSelected}
+                      title="Click to select part · Double-click to rename"
+                      onClick={() => handleSelectPart(part.id)}
+                      onDoubleClick={() => {
+                        setEditingPartId(part.id);
+                        setEditingLabel(part.label);
+                      }}
+                    >
+                      <span
+                        className="studio-part-dot"
+                        style={{ backgroundColor: part.color }}
+                        aria-hidden="true"
+                      />
+                      <span className="studio-part-name">{part.label}</span>
+                    </button>
+                  )}
                   <select
                     aria-label={`${part.label} instrument`}
                     data-testid={`studio-part-instrument-${part.id}`}
@@ -1187,6 +1360,19 @@ export function ScoreImportWorkbench() {
                       </option>
                     ))}
                   </select>
+                  {parts.length > 1 && (
+                    <button
+                      type="button"
+                      className={`studio-part-icon-btn studio-part-solo-btn ${part.solo ? "active" : ""}`}
+                      data-testid={`studio-part-solo-${part.id}`}
+                      aria-label={part.solo ? `Unsolo ${part.label}` : `Solo ${part.label}`}
+                      title={part.solo ? `Unsolo ${part.label}` : `Solo ${part.label}`}
+                      aria-pressed={Boolean(part.solo)}
+                      onClick={() => handleTogglePartSolo(part.id)}
+                    >
+                      S
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={`studio-part-icon-btn ${part.muted ? "muted" : ""}`}
@@ -1256,6 +1442,7 @@ export function ScoreImportWorkbench() {
             activeInstrumentIds={activeInstrumentIds}
             playbackInstrumentId={playbackInstrumentId}
             viewMode={viewMode}
+            layoutMode={layoutMode}
             selectedEventIds={selection.selectedIds}
             outOfRangeEventIds={outOfRangeEventIds}
             playheadBeat={playheadBeat}

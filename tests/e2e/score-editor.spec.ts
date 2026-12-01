@@ -401,12 +401,44 @@ test("multi-instrument score parts tie instruments to parts and play in sync", a
   // Now Part 2's notes remain visible on the same page right below Part 1!
   await expect(page.locator('[role="button"][aria-label^="Part 2 Note "]')).toHaveCount(7);
 
-  // Mute and unmute Part 2
+  // Mute, Solo, and inline rename Part 2 -> "Bass"
   const muteBtn = page.getByTestId("studio-part-mute-part-2");
   await muteBtn.click();
   await expect(muteBtn).toHaveAttribute("aria-pressed", "true");
   await muteBtn.click();
   await expect(muteBtn).toHaveAttribute("aria-pressed", "false");
+
+  const soloBtn = page.getByTestId("studio-part-solo-part-2");
+  await soloBtn.click();
+  await expect(soloBtn).toHaveAttribute("aria-pressed", "true");
+  await soloBtn.click();
+  await expect(soloBtn).toHaveAttribute("aria-pressed", "false");
+
+  await page.getByTestId("studio-part-tab-part-2").dblclick();
+  const renameInput = page.getByTestId("studio-part-rename-input-part-2");
+  await expect(renameInput).toBeVisible();
+  await renameInput.fill("Bass");
+  await renameInput.press("Enter");
+  await expect(page.getByTestId("studio-part-tab-part-2")).toContainText("Bass");
+
+  // Switch to Piano Roll view with 2 parts (shows active bars + translucent ghost bars for other part)
+  await page.getByTestId("view-mode-piano-roll").click();
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: "/tmp/canvas-studio-multipart-piano-roll.png" });
+  await page.getByTestId("view-mode-staff").click();
+
+  // Verify Side-by-Side layout toggle & collapsible Floating Edit Pill
+  await page.getByTestId("studio-layout-toggle-btn").click();
+  await expect(page.getByTestId("studio-layout-toggle-btn")).toContainText("Stack");
+  await page.getByTestId("canvas-edit-pill-toggle").click();
+  await expect(page.getByTestId("canvas-floating-edit-pill")).toHaveClass(/collapsed/);
+  await page.getByTestId("canvas-edit-pill-toggle").click();
+  await page.getByTestId("studio-layout-toggle-btn").click();
+
+  // Verify Export popover reflects multi-part download
+  await page.getByTestId("studio-export-menu-btn").click();
+  await expect(page.getByTestId("studio-export-popover")).toContainText("Download (2 Parts)");
+  await page.getByTestId("studio-export-menu-btn").click();
 
   // Play all unmuted parts together in sync (both staves show live playheads), capture screenshot, then stop cleanly
   await page.getByTestId("studio-play-btn").click();

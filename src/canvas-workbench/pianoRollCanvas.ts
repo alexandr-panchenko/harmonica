@@ -84,6 +84,7 @@ export function snapDurationTick(rawTicks: number): number {
 export function computePianoRollLayout(
   arrangement: EditableArrangement,
   rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
+  extraArrangements?: readonly EditableArrangement[],
 ): PianoRollLayout {
   const keyGutterW = 54;
   const headerH = 22;
@@ -92,9 +93,12 @@ export function computePianoRollLayout(
   const gridW = Math.max(200, rect.width - keyGutterW - 6);
   const gridH = Math.max(120, rect.height - headerH - 6);
 
-  const noteMidis = arrangement.events
-    .filter((e) => e.kind === "note" && typeof e.midi === "number")
-    .map((e) => e.midi as number);
+  const allArrangements = extraArrangements ? [arrangement, ...extraArrangements] : [arrangement];
+  const noteMidis = allArrangements.flatMap((arr) =>
+    arr.events
+      .filter((e) => e.kind === "note" && typeof e.midi === "number")
+      .map((e) => e.midi as number),
+  );
 
   const rawMin = noteMidis.length > 0 ? Math.min(...noteMidis) : 60;
   const rawMax = noteMidis.length > 0 ? Math.max(...noteMidis) : 72;
@@ -114,8 +118,9 @@ export function computePianoRollLayout(
     CANONICAL_PPQ,
     Math.round((arrangement.meter.numerator * 4 * CANONICAL_PPQ) / arrangement.meter.denominator),
   );
-  const lastEnd = arrangement.events.reduce(
-    (max, ev) => Math.max(max, ev.startTick + ev.durationTick),
+  const lastEnd = allArrangements.reduce(
+    (outerMax, arr) =>
+      arr.events.reduce((max, ev) => Math.max(max, ev.startTick + ev.durationTick), outerMax),
     measureTicks * 2,
   );
   // Add one extra beat of breathing room on the right for inserting/appending notes
@@ -906,4 +911,53 @@ export function drawDraggableNoteTokenToCanvasIr(
   rec.textAlign = "center";
   rec.fillText(label, x + width / 2, y + height - 4);
   rec.textAlign = "start";
+}
+
+/**
+ * Draws translucent, part-colored ghost MIDI bars for inactive score parts behind the active part's
+ * editable bars in Piano Roll mode so harmonizing across parts is effortless.
+ */
+export function drawPianoRollGhostPartsToCanvasIr(
+  rec: RecordingContext,
+  layout: PianoRollLayout,
+  ghostParts: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly color: string;
+    readonly muted: boolean;
+    readonly arrangement: EditableArrangement;
+  }[],
+): void {
+  const prevAlpha = rec.globalAlpha;
+  for (const part of ghostParts) {
+    const baseAlpha = part.muted ? 0.14 : 0.28;
+    for (const ev of part.arrangement.events) {
+      if (ev.kind !== "note" || typeof ev.midi !== "number") continue;
+      if (ev.midi < layout.minMidi || ev.midi > layout.maxMidi) continue;
+      const rowIdx = layout.maxMidi - ev.midi;
+      const bx = layout.gridX + ev.startTick * layout.pxPerTick;
+      const by = layout.gridY + rowIdx * layout.rowHeight + 2;
+      const bw = Math.max(12, ev.durationTick * layout.pxPerTick - 2);
+      const bh = Math.max(6, layout.rowHeight - 4);
+
+      rec.globalAlpha = baseAlpha;
+      rec.beginPath();
+      rec.roundRect(bx, by, bw, bh, 3.5);
+      rec.fillStyle = part.color;
+      rec.fill();
+
+      rec.globalAlpha = part.muted ? 0.25 : 0.55;
+      rec.strokeStyle = part.color;
+      rec.lineWidth = 1;
+      rec.stroke();
+
+      if (bw >= 34 && bh >= 9) {
+        rec.globalAlpha = part.muted ? 0.35 : 0.72;
+        rec.font = `600 8.5px ${FONT}`;
+        rec.fillStyle = part.color;
+        rec.fillText(noteName(ev.midi), bx + 4, by + bh - 2);
+      }
+    }
+  }
+  rec.globalAlpha = prevAlpha;
 }
