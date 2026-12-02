@@ -3829,6 +3829,100 @@ textarea {
   padding: 4px 10px;
 }
 
+.canvas-expression-popover {
+  position: absolute;
+  bottom: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+  min-width: 348px;
+  max-width: calc(100vw - 24px);
+  z-index: 45;
+  pointer-events: auto;
+}
+
+.expr-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.expr-label {
+  width: 64px;
+  font-weight: 700;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.expr-dynamics-group {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.expr-dynamics-group button,
+.expr-reset-btn {
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.expr-dynamics-group button {
+  min-width: 26px;
+  height: 24px;
+  padding: 0 5px;
+  font-size: 11.5px;
+  font-style: italic;
+  font-weight: 700;
+  font-family: Georgia, serif;
+}
+
+.expr-dynamics-group button:hover,
+.expr-reset-btn:hover {
+  border-color: var(--mode-accent);
+}
+
+.expr-dynamics-group button.active {
+  background: var(--mode-accent);
+  border-color: var(--mode-accent);
+  color: #ffffff;
+}
+
+.expr-row input[type="range"] {
+  flex: 1;
+  min-width: 72px;
+  accent-color: var(--mode-accent);
+}
+
+.expr-val {
+  min-width: 78px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  font-weight: 600;
+  font-size: 11.5px;
+}
+
+.expr-reset-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
 .studio-part-remove-btn {
   font-size: 15px;
   font-weight: 700;

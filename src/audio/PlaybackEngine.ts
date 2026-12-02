@@ -213,10 +213,11 @@ export class PlaybackEngine {
     });
     this.referenceSession = session;
     for (const event of melody.events) {
-      const eventEnd = event.startBeat + event.durationBeats;
+      const effectiveStart = Math.max(0, event.startBeat + (event.midiStartOffsetBeats ?? 0));
+      const effectiveDur = Math.max(0.05, event.durationBeats * (event.midiGateRatio ?? 1));
+      const eventEnd = effectiveStart + effectiveDur;
       if (event.kind !== "note" || event.midi === undefined || eventEnd <= startedAtBeat) continue;
-      const voiceStart =
-        startedAtAudioTime + Math.max(0, event.startBeat - startedAtBeat) * beatSec;
+      const voiceStart = startedAtAudioTime + Math.max(0, effectiveStart - startedAtBeat) * beatSec;
       const voiceEnd = startedAtAudioTime + (eventEnd - startedAtBeat) * beatSec;
       this.scheduleVoice(
         `reference-${request}-${event.id}`,
@@ -224,6 +225,8 @@ export class PlaybackEngine {
         voiceStart,
         voiceEnd,
         request,
+        this.voiceFamily,
+        event.velocity,
       );
     }
     this.guard.blockFor(
@@ -278,12 +281,14 @@ export class PlaybackEngine {
     this.referenceSession = session;
     for (const part of parts) {
       for (const event of part.melody.events) {
-        const eventEnd = event.startBeat + event.durationBeats;
+        const effectiveStart = Math.max(0, event.startBeat + (event.midiStartOffsetBeats ?? 0));
+        const effectiveDur = Math.max(0.05, event.durationBeats * (event.midiGateRatio ?? 1));
+        const eventEnd = effectiveStart + effectiveDur;
         if (event.kind !== "note" || event.midi === undefined || eventEnd <= startedAtBeat) {
           continue;
         }
         const voiceStart =
-          startedAtAudioTime + Math.max(0, event.startBeat - startedAtBeat) * beatSec;
+          startedAtAudioTime + Math.max(0, effectiveStart - startedAtBeat) * beatSec;
         const voiceEnd = startedAtAudioTime + (eventEnd - startedAtBeat) * beatSec;
         this.scheduleVoice(
           `reference-${request}-${part.id}-${event.id}`,
@@ -292,6 +297,7 @@ export class PlaybackEngine {
           voiceEnd,
           request,
           part.voiceFamily,
+          event.velocity,
         );
       }
     }
@@ -334,10 +340,15 @@ export class PlaybackEngine {
     end: number,
     referenceSessionId?: number,
     voiceFamily: PlaybackVoiceFamily = this.voiceFamily,
+    velocity = 0.68,
   ): void {
     const context = this.context!;
+    const velScale = Math.max(0.12, Math.min(1.45, velocity / 0.68));
     const gain = context.createGain();
-    gain.connect(context.destination);
+    const outGain = context.createGain();
+    outGain.gain.value = velScale;
+    gain.connect(outGain);
+    outGain.connect(context.destination);
     let source: AudioScheduledSourceNode;
     let extraSources: AudioScheduledSourceNode[] | undefined;
 

@@ -450,4 +450,48 @@ describe("EditableArrangement domain and reversible command system", () => {
       expect(reloaded.file.parts[1]!.muted).toBe(true);
     }
   });
+
+  test("scales selected phrase durations and applies velocity dynamics + exact MIDI micro-timing", async () => {
+    const src = await makeFixtureProject([60, 62, 64, 67]);
+    const history = new EditorCommandHistory(createEditableArrangementFromCandidate(src));
+    const ids = history.project.arrangement.events.map((e) => e.id);
+
+    // Scale first 2 notes by 2x (960 -> 1920 ticks)
+    history.execute({
+      type: "scale-selection-durations",
+      eventIds: [ids[0]!, ids[1]!],
+      scaleFactor: 2,
+    });
+    expect(history.project.arrangement.events[0]!.durationTick).toBe(1920);
+    expect(history.project.arrangement.events[1]!.durationTick).toBe(1920);
+    expect(history.project.arrangement.events[2]!.durationTick).toBe(960);
+
+    // Set volume -> automatic dynamic marking (!pp! then !ff!) + exact MIDI gate & start offset
+    history.execute({
+      type: "set-note-expression",
+      eventIds: [ids[0]!],
+      velocity: 0.18,
+      midiStartOffsetTick: 60,
+      midiGateRatio: 0.5,
+    });
+    history.execute({
+      type: "set-note-expression",
+      eventIds: [ids[2]!],
+      velocity: 0.96,
+    });
+
+    const abc = serializeArrangementToAbc(history.project.arrangement);
+    expect(abc).toContain("!pp!");
+    expect(abc).toContain("!ff!");
+
+    const midi = new Midi(serializeArrangementToMidi(history.project.arrangement));
+    const firstMidiNote = midi.tracks[0]!.notes[0]!;
+    expect(firstMidiNote.ticks).toBe(60); // startTick 0 + 60 offset
+    expect(firstMidiNote.durationTicks).toBe(960); // 1920 * 0.5 gate
+    expect(firstMidiNote.velocity).toBeCloseTo(0.18, 1);
+
+    // Undo restores previous state cleanly
+    history.undo();
+    expect(serializeArrangementToAbc(history.project.arrangement)).not.toContain("!ff!");
+  });
 });

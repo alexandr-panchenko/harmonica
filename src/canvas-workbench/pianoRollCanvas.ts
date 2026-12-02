@@ -134,9 +134,11 @@ export function computePianoRollLayout(
     if (ev.kind !== "note" || typeof ev.midi !== "number") continue;
     const clampedMidi = Math.max(minMidi, Math.min(maxMidi, ev.midi));
     const rowIdx = maxMidi - clampedMidi;
-    const bx = gridX + ev.startTick * pxPerTick;
+    const effectiveStartTick = Math.max(0, ev.startTick + (ev.midiStartOffsetTick ?? 0));
+    const effectiveDurTick = Math.max(60, Math.round(ev.durationTick * (ev.midiGateRatio ?? 1)));
+    const bx = gridX + effectiveStartTick * pxPerTick;
     const by = gridY + rowIdx * rowHeight + 1.5;
-    const bw = Math.max(14, ev.durationTick * pxPerTick - 2);
+    const bw = Math.max(12, effectiveDurTick * pxPerTick - 2);
     const bh = Math.max(8, rowHeight - 3);
     const handleW = Math.min(10, Math.max(6, bw * 0.25));
     const bar: PianoRollBar = {

@@ -30,6 +30,9 @@ import {
 import {
   CANONICAL_PPQ,
   DURATION_PRESETS,
+  VELOCITY_FOR_DYNAMIC,
+  dynamicMarkingForVelocity,
+  type DynamicMarking,
   type EditCommand,
   type EditableArrangement,
   type EditableEvent,
@@ -214,6 +217,16 @@ export function CanvasStudioBoard({
 }: CanvasStudioBoardProps) {
   const [trayAccidental, setTrayAccidental] = useState<"flat" | "natural" | "sharp">("natural");
   const [editPillCollapsed, setEditPillCollapsed] = useState(false);
+  const [showExpressionPanel, setShowExpressionPanel] = useState(false);
+  const [selectionStretch, setSelectionStretch] = useState<{
+    eventIds: readonly string[];
+    scaleFactor: number;
+    anchorStartX: number;
+    baseWidth: number;
+    previewDeltaX: number;
+    y: number;
+    height: number;
+  } | null>(null);
   const [dragPreview, setDragPreview] = useState<{
     eventId: string;
     deltaSteps: number;
@@ -507,6 +520,7 @@ export function CanvasStudioBoard({
     engraved,
     pianoRollLayout,
     selectedEvent,
+    selectedEventIds,
     trayAccidental,
     scoreCardX,
     scoreCardY,
@@ -529,6 +543,7 @@ export function CanvasStudioBoard({
     engraved,
     pianoRollLayout,
     selectedEvent,
+    selectedEventIds,
     trayAccidental,
     scoreCardX,
     scoreCardY,
@@ -889,7 +904,110 @@ export function CanvasStudioBoard({
             };
           }
 
-          // 2. Drag an engraved Staff note vertically (chromatic pitch + automatic ♯/♭), horizontally (swap/reorder), or OFF the staff (delete!)
+          // 1c. Drag a multi-note selection's right-edge time-stretch handle left/right to make the whole phrase longer or shorter!
+          const selectionStretchId = reversedPath.find(
+            (id) =>
+              (id === "canvas-selection-stretch" || id === "pr-selection-stretch") &&
+              !id.includes("/"),
+          );
+          if (selectionStretchId) {
+            const selIds = callbacksRef.current.selectedEventIds;
+            if (selIds.length < 2) return null;
+            const selSet = new Set(selIds);
+            const orderedSel = callbacksRef.current.arrangement.events.filter((ev) =>
+              selSet.has(ev.id),
+            );
+            if (orderedSel.length < 2) return null;
+            const firstEv = orderedSel[0]!;
+            const lastEv = orderedSel[orderedSel.length - 1]!;
+
+            let anchorStartX = 0;
+            let anchorEndX = 0;
+            let boxY = 0;
+            let boxH = 44;
+
+            if (selectionStretchId === "pr-selection-stretch") {
+              const pr = callbacksRef.current.pianoRollLayout;
+              const firstBar = pr.barByEventId.get(firstEv.id);
+              const lastBar = pr.barByEventId.get(lastEv.id);
+              if (!firstBar || !lastBar) return null;
+              anchorStartX = firstBar.x;
+              anchorEndX = lastBar.x + lastBar.width;
+              boxY = pr.gridY + 4;
+              boxH = pr.gridH - 8;
+            } else {
+              const activeLanes = callbacksRef.current.partLanes.filter(
+                (l) => l.part.id === callbacksRef.current.activePartId && l.engraved,
+              );
+              const firstLane = activeLanes.find((l) =>
+                l.engraved?.primaryGroupByEventId.has(firstEv.id),
+              );
+              const lastLane = activeLanes.find((l) =>
+                l.engraved?.primaryGroupByEventId.has(lastEv.id),
+              );
+              if (!firstLane?.engraved || !lastLane?.engraved) return null;
+              const firstSpan = computeEngravedEventDurationSpan(
+                firstLane.engraved,
+                firstEv.id,
+                firstLane.staffX,
+                firstLane.staffY,
+              );
+              const lastSpan = computeEngravedEventDurationSpan(
+                lastLane.engraved,
+                lastEv.id,
+                lastLane.staffX,
+                lastLane.staffY,
+              );
+              if (!firstSpan || !lastSpan) return null;
+              anchorStartX = firstSpan.startX;
+              anchorEndX = lastSpan.endX;
+              boxY = lastSpan.y;
+              boxH = lastSpan.height;
+            }
+
+            const baseWidth = Math.max(24, anchorEndX - anchorStartX);
+            const scalePresets = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
+            let nextScale = 1;
+            const capturedIds = [...selIds];
+
+            return {
+              drag: (world) => {
+                const draggedW = Math.max(12, world.x - anchorStartX);
+                const rawFactor = draggedW / baseWidth;
+                let snapped = 1;
+                let bestDist = Number.POSITIVE_INFINITY;
+                for (const preset of scalePresets) {
+                  const d = Math.abs(rawFactor - preset);
+                  if (d < bestDist) {
+                    bestDist = d;
+                    snapped = preset;
+                  }
+                }
+                nextScale = snapped;
+                setSelectionStretch({
+                  eventIds: capturedIds,
+                  scaleFactor: snapped,
+                  anchorStartX,
+                  baseWidth,
+                  previewDeltaX: draggedW - baseWidth,
+                  y: boxY,
+                  height: boxH,
+                });
+              },
+              end: () => {
+                setSelectionStretch(null);
+                if (nextScale !== 1) {
+                  callbacksRef.current.onExecuteCommand({
+                    type: "scale-selection-durations",
+                    eventIds: capturedIds,
+                    scaleFactor: nextScale,
+                  });
+                }
+              },
+            };
+          }
+
+          // 2. Drag an engraved Staff note vertically (chromatic pitch or multi-note transpose), horizontally (swap/reorder), or OFF the staff (delete!)
           const noteGroup = reversedPath.find(
             (id) => id.startsWith("canvas-note:") && !id.includes("/"),
           );
@@ -897,7 +1015,14 @@ export function CanvasStudioBoard({
             const evId = stripSystemSuffix(noteGroup.slice("canvas-note:".length));
             const ev = callbacksRef.current.arrangement.events.find((item) => item.id === evId);
             if (!ev) return null;
-            callbacksRef.current.onSelectEvent(evId, shiftKeyHeldRef.current);
+            const activeSelectionIds = callbacksRef.current.selectedEventIds;
+            const isMultiSelectionDrag =
+              !shiftKeyHeldRef.current &&
+              activeSelectionIds.length > 1 &&
+              activeSelectionIds.includes(evId);
+            if (!isMultiSelectionDrag) {
+              callbacksRef.current.onSelectEvent(evId, shiftKeyHeldRef.current);
+            }
             if (ev.kind === "note" && ev.midi !== undefined) {
               callbacksRef.current.onAuditionNote(ev.midi);
             }
@@ -908,6 +1033,7 @@ export function CanvasStudioBoard({
             let lastDx = 0;
             let deleteIntent = false;
             let lastReorder: ReorderTarget | null = null;
+            const capturedSelectionIds = isMultiSelectionDrag ? [...activeSelectionIds] : [evId];
             return {
               drag: (world) => {
                 const {
@@ -921,10 +1047,11 @@ export function CanvasStudioBoard({
                 } = callbacksRef.current;
                 const cardBottom = scy + sch;
                 const offStaff =
-                  world.y < scy + TITLE_BAR_H - 12 ||
-                  world.y > cardBottom + 8 ||
-                  world.x < scx - 18 ||
-                  world.x > scx + CARD_WIDTH + 18;
+                  !isMultiSelectionDrag &&
+                  (world.y < scy + TITLE_BAR_H - 12 ||
+                    world.y > cardBottom + 8 ||
+                    world.x < scx - 18 ||
+                    world.x > scx + CARD_WIDTH + 18);
                 const dx = world.x - startX;
                 const semitones =
                   ev.kind === "note" && ev.midi !== undefined
@@ -944,7 +1071,7 @@ export function CanvasStudioBoard({
                 const reorderX = hoveredActiveLane?.staffX ?? sx;
                 const reorderY = hoveredActiveLane?.staffY ?? sy;
                 const reorder =
-                  !offStaff && eng && Math.abs(dx) > 14
+                  !isMultiSelectionDrag && !offStaff && eng && Math.abs(dx) > 14
                     ? resolveStaffReorderTarget(
                         eng,
                         callbacksRef.current.arrangement.events,
@@ -979,15 +1106,17 @@ export function CanvasStudioBoard({
                   lastDx = dx;
                   deleteIntent = offStaff;
                   lastReorder = reorder;
-                  const label = reorder
-                    ? `Swap → #${reorder.targetIndex + 1}`
-                    : nextPitch && nextMidi !== undefined
-                      ? formatWrittenPitch(nextPitch, nextMidi)
-                      : `${semitones > 0 ? "+" : ""}${semitones}`;
+                  const label = isMultiSelectionDrag
+                    ? `Transpose ${capturedSelectionIds.length} (${semitones > 0 ? "+" : ""}${semitones} st)`
+                    : reorder
+                      ? `Swap → #${reorder.targetIndex + 1}`
+                      : nextPitch && nextMidi !== undefined
+                        ? formatWrittenPitch(nextPitch, nextMidi)
+                        : `${semitones > 0 ? "+" : ""}${semitones}`;
                   setDragPreview({
                     eventId: evId,
                     deltaSteps: Math.round(semitones * 0.6),
-                    deltaX: Math.abs(dx) > 10 ? dx : 0,
+                    deltaX: !isMultiSelectionDrag && Math.abs(dx) > 10 ? dx : 0,
                     deleteIntent: offStaff,
                     previewLabel: label,
                     reorderTarget: reorder,
@@ -996,7 +1125,15 @@ export function CanvasStudioBoard({
               },
               end: () => {
                 setDragPreview(null);
-                if (deleteIntent) {
+                if (isMultiSelectionDrag) {
+                  if (lastSemitones !== 0) {
+                    callbacksRef.current.onExecuteCommand({
+                      type: "transpose-selection",
+                      eventIds: capturedSelectionIds,
+                      semitones: lastSemitones,
+                    });
+                  }
+                } else if (deleteIntent) {
                   callbacksRef.current.onExecuteCommand({
                     type: "delete-event",
                     eventId: evId,
@@ -1060,7 +1197,7 @@ export function CanvasStudioBoard({
             };
           }
 
-          // 4. Piano Roll: drag MIDI note bar vertically (chromatic pitch), horizontally (swap/reorder), or OFF roll (delete)
+          // 4. Piano Roll: drag MIDI note bar vertically (chromatic pitch or multi-note transpose), horizontally (swap/reorder), or OFF roll (delete)
           const prNoteId = reversedPath.find(
             (id) => id.startsWith("pr-note:") && !id.includes("/"),
           );
@@ -1068,7 +1205,14 @@ export function CanvasStudioBoard({
             const evId = prNoteId.slice("pr-note:".length);
             const ev = callbacksRef.current.arrangement.events.find((item) => item.id === evId);
             if (!ev || ev.kind !== "note" || ev.midi === undefined) return null;
-            callbacksRef.current.onSelectEvent(evId, shiftKeyHeldRef.current);
+            const activeSelectionIds = callbacksRef.current.selectedEventIds;
+            const isMultiSelectionDrag =
+              !shiftKeyHeldRef.current &&
+              activeSelectionIds.length > 1 &&
+              activeSelectionIds.includes(evId);
+            if (!isMultiSelectionDrag) {
+              callbacksRef.current.onSelectEvent(evId, shiftKeyHeldRef.current);
+            }
             callbacksRef.current.onAuditionNote(ev.midi);
 
             const startX = e.point.x;
@@ -1077,18 +1221,20 @@ export function CanvasStudioBoard({
             let lastDx = 0;
             let deleteIntent = false;
             let lastReorder: ReorderTarget | null = null;
+            const capturedSelectionIds = isMultiSelectionDrag ? [...activeSelectionIds] : [evId];
             return {
               drag: (world) => {
                 const pr = callbacksRef.current.pianoRollLayout;
                 const offRoll =
-                  world.y < pr.y - 16 ||
-                  world.y > pr.y + pr.height + 16 ||
-                  world.x < pr.x - 18 ||
-                  world.x > pr.x + pr.width + 18;
+                  !isMultiSelectionDrag &&
+                  (world.y < pr.y - 16 ||
+                    world.y > pr.y + pr.height + 16 ||
+                    world.x < pr.x - 18 ||
+                    world.x > pr.x + pr.width + 18);
                 const dx = world.x - startX;
                 const semitones = Math.round((startY - world.y) / pr.rowHeight);
                 const reorder =
-                  !offRoll && Math.abs(dx) > 14
+                  !isMultiSelectionDrag && !offRoll && Math.abs(dx) > 14
                     ? resolvePianoRollReorderTarget(
                         pr,
                         callbacksRef.current.arrangement.events,
@@ -1114,7 +1260,7 @@ export function CanvasStudioBoard({
                   setPianoRollDrag({
                     eventId: evId,
                     deltaSemitones: semitones,
-                    deltaX: Math.abs(dx) > 10 ? dx : 0,
+                    deltaX: !isMultiSelectionDrag && Math.abs(dx) > 10 ? dx : 0,
                     deleteIntent: offRoll,
                     reorderTarget: reorder,
                   });
@@ -1122,7 +1268,15 @@ export function CanvasStudioBoard({
               },
               end: () => {
                 setPianoRollDrag(null);
-                if (deleteIntent) {
+                if (isMultiSelectionDrag) {
+                  if (lastSemitones !== 0) {
+                    callbacksRef.current.onExecuteCommand({
+                      type: "transpose-selection",
+                      eventIds: capturedSelectionIds,
+                      semitones: lastSemitones,
+                    });
+                  }
+                } else if (deleteIntent) {
                   callbacksRef.current.onExecuteCommand({
                     type: "delete-event",
                     eventId: evId,
@@ -1737,6 +1891,49 @@ export function CanvasStudioBoard({
           },
         );
       }
+
+      // Multi-note phrase time-stretch handle on the Piano Roll (drag left/right to scale all selected durations!)
+      if (selectedEventIds.length > 1) {
+        const orderedSelBars = pianoRollLayout.bars.filter((b) => selectedSet.has(b.eventId));
+        const firstSelBar = orderedSelBars[0];
+        const lastSelBar = orderedSelBars[orderedSelBars.length - 1];
+        if (firstSelBar && lastSelBar) {
+          nextDynamicIds.add("pr-selection-stretch");
+          const sx = lastSelBar.x + lastSelBar.width;
+          const sy = pianoRollLayout.gridY + 4;
+          const sh = Math.max(24, pianoRollLayout.gridH - 8);
+          board.drawGroup(
+            "pr-selection-stretch",
+            (rec) => {
+              rec.beginPath();
+              rec.moveTo(sx, sy);
+              rec.lineTo(sx, sy + sh);
+              rec.strokeStyle = "#7c3aed";
+              rec.lineWidth = 2.2;
+              rec.stroke();
+
+              rec.beginPath();
+              rec.roundRect(sx - 8, sy + sh / 2 - 12, 16, 24, 6);
+              rec.fillStyle = "#7c3aed";
+              rec.fill();
+              rec.strokeStyle = "#ffffff";
+              rec.lineWidth = 1.4;
+              rec.stroke();
+
+              rec.font = `700 10px ${FONT}`;
+              rec.fillStyle = "#ffffff";
+              rec.textAlign = "center";
+              rec.fillText("⇔", sx, sy + sh / 2 + 3.5);
+              rec.textAlign = "start";
+            },
+            {
+              role: "button",
+              label: "Stretch selected phrase duration",
+              snap: false,
+            },
+          );
+        }
+      }
     } else if (partLanes.some((l) => l.engraved !== null)) {
       // Inactive stacked part lanes across all systems: clickable lane hit-targets + clickable notes on the same score page
       if (isMultiPart) {
@@ -1908,9 +2105,65 @@ export function CanvasStudioBoard({
           }
         }
       }
+
+      // Multi-note phrase time-stretch handle on the Staff (drag left/right to make the whole phrase longer or shorter!)
+      if (selectedEventIds.length > 1) {
+        const orderedSel = arrangement.events.filter((ev) => selectedSet.has(ev.id));
+        const lastSelEv = orderedSel[orderedSel.length - 1];
+        if (lastSelEv) {
+          const lastLane = activePartLanes.find((l) =>
+            l.engraved?.primaryGroupByEventId.has(lastSelEv.id),
+          );
+          const lastSpan = lastLane?.engraved
+            ? computeEngravedEventDurationSpan(
+                lastLane.engraved,
+                lastSelEv.id,
+                lastLane.staffX,
+                lastLane.staffY,
+              )
+            : null;
+          if (lastSpan) {
+            nextDynamicIds.add("canvas-selection-stretch");
+            const handleW = 16;
+            const handleH = 24;
+            const hx = lastSpan.endX - handleW / 2;
+            const hy = lastSpan.y + lastSpan.height / 2 - handleH / 2;
+            board.drawGroup(
+              "canvas-selection-stretch",
+              (rec) => {
+                rec.beginPath();
+                rec.moveTo(lastSpan.endX, lastSpan.y);
+                rec.lineTo(lastSpan.endX, lastSpan.y + lastSpan.height);
+                rec.strokeStyle = "#7c3aed";
+                rec.lineWidth = 2.2;
+                rec.stroke();
+
+                rec.beginPath();
+                rec.roundRect(hx, hy, handleW, handleH, 6);
+                rec.fillStyle = "#7c3aed";
+                rec.fill();
+                rec.strokeStyle = "#ffffff";
+                rec.lineWidth = 1.4;
+                rec.stroke();
+
+                rec.font = `700 10px ${FONT}`;
+                rec.fillStyle = "#ffffff";
+                rec.textAlign = "center";
+                rec.fillText("⇔", lastSpan.endX, hy + handleH / 2 + 3.5);
+                rec.textAlign = "start";
+              },
+              {
+                role: "button",
+                label: "Stretch selected phrase duration",
+                snap: false,
+              },
+            );
+          }
+        }
+      }
     }
 
-    // 5. Live Playhead + Staff Duration Resize Ghost + Palette Drag Insertion Ghost (non-hitting, drawn above notes)
+    // 5. Live Playhead + Staff Duration Resize Ghost + Phrase Stretch Ghost + Palette Drag Insertion Ghost (non-hitting, drawn above notes)
     board.drawGroup(
       "score-playhead",
       (rec) => {
@@ -1997,6 +2250,32 @@ export function CanvasStudioBoard({
             rec.fillText(badge, gx + gw, gy - 9.5);
             rec.textAlign = "start";
           }
+        }
+
+        // Live phrase time-stretch ghost box when dragging a multi-note selection's right edge
+        if (selectionStretch) {
+          const gx = selectionStretch.anchorStartX;
+          const gy = selectionStretch.y;
+          const gw = Math.max(16, selectionStretch.baseWidth + selectionStretch.previewDeltaX);
+          const gh = selectionStretch.height;
+          rec.beginPath();
+          rec.roundRect(gx, gy, gw, gh, 6);
+          rec.fillStyle = "rgba(124, 58, 237, 0.18)";
+          rec.fill();
+          rec.strokeStyle = "#7c3aed";
+          rec.lineWidth = 2;
+          rec.stroke();
+
+          const badge = `${selectionStretch.scaleFactor}×`;
+          rec.beginPath();
+          rec.roundRect(gx + gw - 20, gy - 22, 40, 18, 9);
+          rec.fillStyle = "#7c3aed";
+          rec.fill();
+          rec.font = `700 10px ${FONT}`;
+          rec.fillStyle = "#ffffff";
+          rec.textAlign = "center";
+          rec.fillText(badge, gx + gw, gy - 9.5);
+          rec.textAlign = "start";
         }
 
         // Live vertical swap/reorder insertion indicator when dragging a note horizontally
@@ -2284,6 +2563,7 @@ export function CanvasStudioBoard({
     webMidi.activeMidis,
     dragPreview,
     staffResize,
+    selectionStretch,
     pianoRollDrag,
     pianoRollResize,
     paletteGhost,
@@ -2334,6 +2614,7 @@ export function CanvasStudioBoard({
     if (
       !target ||
       target.closest(".canvas-floating-edit-pill") ||
+      target.closest(".canvas-expression-popover") ||
       target.closest(".canvas-instrument-dock")
     ) {
       return;
@@ -2702,6 +2983,16 @@ export function CanvasStudioBoard({
                 </button>
                 <button
                   type="button"
+                  data-testid="canvas-expression-btn"
+                  className={showExpressionPanel ? "active" : ""}
+                  disabled={selectedEvent.kind !== "note"}
+                  title="Edit Volume (auto dynamics pp–ff) & exact MIDI start/gate duration"
+                  onClick={() => setShowExpressionPanel((v) => !v)}
+                >
+                  {dynamicMarkingForVelocity(selectedEvent.velocity)} ▾
+                </button>
+                <button
+                  type="button"
                   title="Delete selected event (Delete)"
                   onClick={() =>
                     onExecuteCommand({
@@ -2718,6 +3009,136 @@ export function CanvasStudioBoard({
           )}
         </div>
       )}
+
+      {selectedEvent &&
+        showExpressionPanel &&
+        !editPillCollapsed &&
+        selectedEvent.kind === "note" && (
+          <div
+            className="canvas-expression-popover"
+            data-testid="canvas-expression-popover"
+            role="region"
+            aria-label="MIDI timing and dynamics"
+          >
+            <div className="expr-row">
+              <span className="expr-label">Volume</span>
+              <div className="expr-dynamics-group" role="group" aria-label="Dynamic markings">
+                {(["pp", "p", "mp", "mf", "f", "ff"] as const).map((dyn: DynamicMarking) => {
+                  const activeDyn = dynamicMarkingForVelocity(selectedEvent.velocity) === dyn;
+                  return (
+                    <button
+                      key={dyn}
+                      type="button"
+                      data-testid={`expr-dyn-${dyn}`}
+                      className={activeDyn ? "active" : ""}
+                      onClick={() =>
+                        onExecuteCommand({
+                          type: "set-note-expression",
+                          eventIds:
+                            selectedEventIds.length > 0
+                              ? [...selectedEventIds]
+                              : [selectedEvent.id],
+                          velocity: VELOCITY_FOR_DYNAMIC[dyn],
+                        })
+                      }
+                    >
+                      {dyn}
+                    </button>
+                  );
+                })}
+              </div>
+              <input
+                type="range"
+                aria-label="Note volume velocity"
+                data-testid="expr-volume-slider"
+                min={10}
+                max={100}
+                step={2}
+                value={Math.round((selectedEvent.velocity ?? 0.68) * 100)}
+                onChange={(e) =>
+                  onExecuteCommand({
+                    type: "set-note-expression",
+                    eventIds:
+                      selectedEventIds.length > 0 ? [...selectedEventIds] : [selectedEvent.id],
+                    velocity: Number(e.target.value) / 100,
+                  })
+                }
+              />
+              <span className="expr-val">
+                {Math.round((selectedEvent.velocity ?? 0.68) * 100)}% (
+                <em>{dynamicMarkingForVelocity(selectedEvent.velocity)}</em>)
+              </span>
+            </div>
+
+            <div className="expr-row">
+              <span className="expr-label">MIDI Gate</span>
+              <input
+                type="range"
+                aria-label="Exact MIDI gate duration"
+                data-testid="expr-gate-slider"
+                min={15}
+                max={115}
+                step={5}
+                value={Math.round((selectedEvent.midiGateRatio ?? 1) * 100)}
+                onChange={(e) =>
+                  onExecuteCommand({
+                    type: "set-note-expression",
+                    eventIds:
+                      selectedEventIds.length > 0 ? [...selectedEventIds] : [selectedEvent.id],
+                    midiGateRatio: Number(e.target.value) / 100,
+                  })
+                }
+              />
+              <span className="expr-val">
+                {Math.round(selectedEvent.durationTick * (selectedEvent.midiGateRatio ?? 1))}/
+                {selectedEvent.durationTick}t (
+                {Math.round((selectedEvent.midiGateRatio ?? 1) * 100)}
+                %)
+              </span>
+            </div>
+
+            <div className="expr-row">
+              <span className="expr-label">MIDI Start</span>
+              <input
+                type="range"
+                aria-label="Exact MIDI start offset"
+                data-testid="expr-start-slider"
+                min={-240}
+                max={240}
+                step={15}
+                value={selectedEvent.midiStartOffsetTick ?? 0}
+                onChange={(e) =>
+                  onExecuteCommand({
+                    type: "set-note-expression",
+                    eventIds:
+                      selectedEventIds.length > 0 ? [...selectedEventIds] : [selectedEvent.id],
+                    midiStartOffsetTick: Number(e.target.value),
+                  })
+                }
+              />
+              <span className="expr-val">
+                {(selectedEvent.midiStartOffsetTick ?? 0) > 0 ? "+" : ""}
+                {selectedEvent.midiStartOffsetTick ?? 0}t
+              </span>
+              <button
+                type="button"
+                className="expr-reset-btn"
+                data-testid="expr-reset-btn"
+                onClick={() =>
+                  onExecuteCommand({
+                    type: "set-note-expression",
+                    eventIds:
+                      selectedEventIds.length > 0 ? [...selectedEventIds] : [selectedEvent.id],
+                    midiGateRatio: 1,
+                    midiStartOffsetTick: 0,
+                  })
+                }
+              >
+                Reset
+              </button>
+            </div>
+          </div>
+        )}
     </div>
   );
 }

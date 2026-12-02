@@ -2,7 +2,13 @@ import { Midi } from "@tonejs/midi";
 import type { Melody, MelodyEvent } from "../music/melody";
 import { CANONICAL_PPQ, stableStringify } from "../score-import/core";
 import { deterministicSettingsHash, writtenPitchFromMidiAndPolicy } from "./EditableArrangement";
-import type { EditableArrangement, EditableArrangementProject, EditableEvent } from "./editorTypes";
+import {
+  dynamicMarkingForVelocity,
+  type DynamicMarking,
+  type EditableArrangement,
+  type EditableArrangementProject,
+  type EditableEvent,
+} from "./editorTypes";
 import { measureTicksForMeter } from "./validation";
 
 export interface SerializedSegment {
@@ -14,6 +20,7 @@ export interface SerializedSegment {
   measureIndex: number;
   midi?: number;
   writtenPitch?: EditableEvent["writtenPitch"];
+  velocity?: number;
   tieStart: boolean;
   tieEnd: boolean;
 }
@@ -104,6 +111,7 @@ export function buildMeasureAlignedSegments(arrangement: EditableArrangement): S
         measureIndex,
         midi: event.midi,
         writtenPitch: event.writtenPitch ? { ...event.writtenPitch } : undefined,
+        velocity: isFirstPart ? event.velocity : undefined,
         tieStart,
         tieEnd,
       });
@@ -148,6 +156,17 @@ export function serializeArrangementToAbcWithMap(
     ? Math.max(startMeasure + 1, Math.floor(options.endMeasure ?? startMeasure + 1))
     : -1;
 
+  // Track the running dynamic level prior to startMeasure so wrapped systems only emit changes
+  let lastDynamic: DynamicMarking | null = null;
+  if (hasRange) {
+    for (const seg of allSegments) {
+      if (seg.measureIndex >= startMeasure) break;
+      if (seg.kind === "note" && seg.velocity !== undefined) {
+        lastDynamic = dynamicMarkingForVelocity(seg.velocity);
+      }
+    }
+  }
+
   const segments = hasRange
     ? allSegments.filter((seg) => seg.measureIndex >= startMeasure && seg.measureIndex < endMeasure)
     : allSegments;
@@ -159,7 +178,15 @@ export function serializeArrangementToAbcWithMap(
     const pitchToken = formatAbcPitchToken(seg);
     const durToken = formatAbcDurationUnits(seg.durationTick, 240);
     const tieSuffix = seg.kind === "note" && seg.tieStart ? "-" : "";
-    const token = `${pitchToken}${durToken}${tieSuffix}`;
+    let dynamicPrefix = "";
+    if (seg.kind === "note" && seg.velocity !== undefined) {
+      const dyn = dynamicMarkingForVelocity(seg.velocity);
+      if (dyn !== lastDynamic) {
+        dynamicPrefix = `!${dyn}!`;
+        lastDynamic = dyn;
+      }
+    }
+    const token = `${dynamicPrefix}${pitchToken}${durToken}${tieSuffix}`;
     const entry = measures.get(seg.measureIndex) ?? { tokens: [], eventIds: [] };
     entry.tokens.push(token);
     entry.eventIds.push(seg.eventId);
@@ -296,6 +323,10 @@ export function editableArrangementToMelody(
       midi: e.midi,
       writtenPitch: e.writtenPitch ? { ...e.writtenPitch } : undefined,
       tie,
+      velocity: e.velocity,
+      midiStartOffsetBeats:
+        e.midiStartOffsetTick !== undefined ? e.midiStartOffsetTick / CANONICAL_PPQ : undefined,
+      midiGateRatio: e.midiGateRatio,
       measureIndex,
     });
   }
@@ -326,58 +357,7 @@ export function serializeArrangementToMidi(arrangement: EditableArrangement): Ui
   });
   const track = midi.addTrack();
   track.name = arrangement.title;
-
-  // Merge tied notes into single sounding MIDI note events
-  let activeNote: { midi: number; startTick: number; durationTick: number } | null = null;
-  for (const e of arrangement.events) {
-    if (e.kind !== "note" || e.midi === undefined) {
-      if (activeNote) {
-        track.addNote({
-          midi: activeNote.midi,
-          ticks: activeNote.startTick,
-          durationTicks: activeNote.durationTick,
-          velocity: 0.8,
-        });
-        activeNote = null;
-      }
-      continue;
-    }
-    if (activeNote && e.tieIn && activeNote.midi === e.midi) {
-      activeNote.durationTick += e.durationTick;
-    } else {
-      if (activeNote) {
-        track.addNote({
-          midi: activeNote.midi,
-          ticks: activeNote.startTick,
-          durationTicks: activeNote.durationTick,
-          velocity: 0.8,
-        });
-      }
-      activeNote = {
-        midi: e.midi,
-        startTick: e.startTick,
-        durationTick: e.durationTick,
-      };
-    }
-    if (!e.tieOut && activeNote) {
-      track.addNote({
-        midi: activeNote.midi,
-        ticks: activeNote.startTick,
-        durationTicks: activeNote.durationTick,
-        velocity: 0.8,
-      });
-      activeNote = null;
-    }
-  }
-  if (activeNote) {
-    track.addNote({
-      midi: activeNote.midi,
-      ticks: activeNote.startTick,
-      durationTicks: activeNote.durationTick,
-      velocity: 0.8,
-    });
-  }
-
+  addArrangementEventsToMidiTrack(track, arrangement);
   return new Uint8Array(midi.toArray());
 }
 
@@ -591,55 +571,49 @@ function addArrangementEventsToMidiTrack(
   track: ReturnType<Midi["addTrack"]>,
   arrangement: EditableArrangement,
 ): void {
-  let activeNote: { midi: number; startTick: number; durationTick: number } | null = null;
+  let activeNote: {
+    midi: number;
+    startTick: number;
+    durationTick: number;
+    startOffsetTick: number;
+    gateRatio: number;
+    velocity: number;
+  } | null = null;
+
+  const flush = () => {
+    if (!activeNote) return;
+    track.addNote({
+      midi: activeNote.midi,
+      ticks: Math.max(0, Math.round(activeNote.startTick + activeNote.startOffsetTick)),
+      durationTicks: Math.max(40, Math.round(activeNote.durationTick * activeNote.gateRatio)),
+      velocity: activeNote.velocity,
+    });
+    activeNote = null;
+  };
+
   for (const e of arrangement.events) {
     if (e.kind !== "note" || e.midi === undefined) {
-      if (activeNote) {
-        track.addNote({
-          midi: activeNote.midi,
-          ticks: activeNote.startTick,
-          durationTicks: activeNote.durationTick,
-          velocity: 0.8,
-        });
-        activeNote = null;
-      }
+      flush();
       continue;
     }
     if (activeNote && e.tieIn && activeNote.midi === e.midi) {
       activeNote.durationTick += e.durationTick;
     } else {
-      if (activeNote) {
-        track.addNote({
-          midi: activeNote.midi,
-          ticks: activeNote.startTick,
-          durationTicks: activeNote.durationTick,
-          velocity: 0.8,
-        });
-      }
+      flush();
       activeNote = {
         midi: e.midi,
         startTick: e.startTick,
         durationTick: e.durationTick,
+        startOffsetTick: e.midiStartOffsetTick ?? 0,
+        gateRatio: e.midiGateRatio ?? 1,
+        velocity: e.velocity ?? 0.8,
       };
     }
     if (!e.tieOut && activeNote) {
-      track.addNote({
-        midi: activeNote.midi,
-        ticks: activeNote.startTick,
-        durationTicks: activeNote.durationTick,
-        velocity: 0.8,
-      });
-      activeNote = null;
+      flush();
     }
   }
-  if (activeNote) {
-    track.addNote({
-      midi: activeNote.midi,
-      ticks: activeNote.startTick,
-      durationTicks: activeNote.durationTick,
-      velocity: 0.8,
-    });
-  }
+  flush();
 }
 
 export function serializeMultiPartToMidi(parts: readonly MultiPartScoreExportPart[]): Uint8Array {

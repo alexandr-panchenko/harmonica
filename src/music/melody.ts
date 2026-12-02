@@ -11,6 +11,9 @@ export interface MelodyEvent {
   midi?: number;
   writtenPitch?: WrittenPitch;
   tie?: "start" | "continue" | "end";
+  velocity?: number;
+  midiStartOffsetBeats?: number;
+  midiGateRatio?: number;
   measureIndex: number;
   sourceRange?: { start: number; end: number };
 }

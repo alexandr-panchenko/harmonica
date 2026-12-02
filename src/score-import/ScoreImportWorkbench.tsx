@@ -725,6 +725,14 @@ export function ScoreImportWorkbench() {
         else handleUndo();
         return;
       }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        const allIds = arrangement.events.map((ev) => ev.id);
+        if (allIds.length > 0) {
+          setSelection({ anchorId: allIds[0], selectedIds: allIds });
+        }
+        return;
+      }
       if (e.key === " ") {
         e.preventDefault();
         if (isPlaying) stopPlayback();

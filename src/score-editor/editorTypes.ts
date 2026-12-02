@@ -6,6 +6,27 @@ export { CANONICAL_PPQ };
 
 export type EditableEventOrigin = "imported" | "inserted" | "split" | "derived";
 
+export type DynamicMarking = "pp" | "p" | "mp" | "mf" | "f" | "ff";
+
+export const VELOCITY_FOR_DYNAMIC: Record<DynamicMarking, number> = {
+  pp: 0.18,
+  p: 0.32,
+  mp: 0.48,
+  mf: 0.68,
+  f: 0.84,
+  ff: 0.96,
+};
+
+export function dynamicMarkingForVelocity(velocity: number | undefined): DynamicMarking {
+  const v = velocity ?? 0.68;
+  if (v <= 0.22) return "pp";
+  if (v <= 0.38) return "p";
+  if (v <= 0.54) return "mp";
+  if (v <= 0.74) return "mf";
+  if (v <= 0.88) return "f";
+  return "ff";
+}
+
 export interface EditableEvent {
   id: string;
   kind: "note" | "rest";
@@ -15,6 +36,12 @@ export interface EditableEvent {
   writtenPitch?: WrittenPitch;
   tieIn?: boolean;
   tieOut?: boolean;
+  /** Optional MIDI velocity (0.05..1.0); automatically maps to musical dynamics (pp..ff) on the staff */
+  velocity?: number;
+  /** Optional exact MIDI start micro-timing offset in ticks within the note's written slot (-480..+480) */
+  midiStartOffsetTick?: number;
+  /** Optional exact MIDI sounding duration ratio relative to durationTick (0.15..1.15, default 1.0) */
+  midiGateRatio?: number;
   sourceEventIds: string[];
   warnings: ImportWarning[];
   origin: EditableEventOrigin;
@@ -138,6 +165,20 @@ export interface ReorderEventCommand {
   midi?: number;
 }
 
+export interface ScaleSelectionDurationsCommand {
+  type: "scale-selection-durations";
+  eventIds: string[];
+  scaleFactor: number;
+}
+
+export interface SetNoteExpressionCommand {
+  type: "set-note-expression";
+  eventIds: string[];
+  velocity?: number;
+  midiStartOffsetTick?: number;
+  midiGateRatio?: number;
+}
+
 export type EditCommand =
   | SetPitchCommand
   | MovePitchDiatonicallyCommand
@@ -152,6 +193,8 @@ export type EditCommand =
   | ToggleTieCommand
   | TransposeSelectionCommand
   | ShiftOctaveCommand
+  | ScaleSelectionDurationsCommand
+  | SetNoteExpressionCommand
   | CropToSelectionCommand
   | SetMetadataCommand;
 
