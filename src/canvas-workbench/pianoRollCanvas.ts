@@ -17,10 +17,14 @@ export interface PianoRollBar {
   readonly midi: number;
   readonly startTick: number;
   readonly durationTick: number;
+  readonly velocity: number;
+  readonly midiStartOffsetTick: number;
+  readonly midiGateRatio: number;
   readonly x: number;
   readonly y: number;
   readonly width: number;
   readonly height: number;
+  readonly leftHandleX: number;
   readonly handleX: number;
   readonly handleW: number;
 }
@@ -36,6 +40,8 @@ export interface PianoRollLayout {
   readonly gridY: number;
   readonly gridW: number;
   readonly gridH: number;
+  readonly velocityLaneY: number;
+  readonly velocityLaneH: number;
   readonly minMidi: number;
   readonly maxMidi: number;
   readonly rowCount: number;
@@ -88,10 +94,12 @@ export function computePianoRollLayout(
 ): PianoRollLayout {
   const keyGutterW = 54;
   const headerH = 22;
+  const velocityLaneH = rect.height >= 210 ? 44 : 0;
   const gridX = rect.x + keyGutterW;
   const gridY = rect.y + headerH;
   const gridW = Math.max(200, rect.width - keyGutterW - 6);
-  const gridH = Math.max(120, rect.height - headerH - 6);
+  const gridH = Math.max(120, rect.height - headerH - velocityLaneH - (velocityLaneH > 0 ? 10 : 6));
+  const velocityLaneY = gridY + gridH + 6;
 
   const allArrangements = extraArrangements ? [arrangement, ...extraArrangements] : [arrangement];
   const noteMidis = allArrangements.flatMap((arr) =>
@@ -146,10 +154,14 @@ export function computePianoRollLayout(
       midi: ev.midi,
       startTick: ev.startTick,
       durationTick: ev.durationTick,
+      velocity: ev.velocity ?? 0.68,
+      midiStartOffsetTick: ev.midiStartOffsetTick ?? 0,
+      midiGateRatio: ev.midiGateRatio ?? 1,
       x: bx,
       y: by,
       width: bw,
       height: bh,
+      leftHandleX: bx,
       handleX: bx + bw - handleW,
       handleW,
     };
@@ -168,6 +180,8 @@ export function computePianoRollLayout(
     gridY,
     gridW,
     gridH,
+    velocityLaneY,
+    velocityLaneH,
     minMidi,
     maxMidi,
     rowCount,
@@ -538,6 +552,110 @@ export function drawPianoRollResizeHandleToCanvasIr(
   rec.roundRect(hx, bar.y + 1, bar.handleW, Math.max(6, bar.height - 2), 2);
   rec.fillStyle = opts.active ? "rgba(255,255,255,0.9)" : "rgba(255,255,255,0.28)";
   rec.fill();
+}
+
+export function drawPianoRollLeftStartHandleToCanvasIr(
+  rec: RecordingContext,
+  bar: PianoRollBar,
+  opts: {
+    readonly active: boolean;
+    readonly previewOffsetX?: number;
+  },
+): void {
+  const lx = bar.leftHandleX + (opts.previewOffsetX ?? 0);
+  const w = Math.min(7, bar.handleW);
+  rec.beginPath();
+  rec.roundRect(lx, bar.y + 1, w, Math.max(6, bar.height - 2), 2);
+  rec.fillStyle = opts.active ? "rgba(251,191,36,0.95)" : "rgba(255,255,255,0.34)";
+  rec.fill();
+}
+
+export function drawPianoRollVelocityLaneToCanvasIr(
+  rec: RecordingContext,
+  layout: PianoRollLayout,
+  theme: PianoRollTheme,
+): void {
+  if (layout.velocityLaneH <= 0) return;
+  const y = layout.velocityLaneY;
+  const h = layout.velocityLaneH;
+
+  rec.save();
+  rec.beginPath();
+  rec.roundRect(layout.x, y, layout.width, h, 6);
+  rec.fillStyle = theme.dark ? "#171a18" : "#f7f6f1";
+  rec.fill();
+  rec.strokeStyle = theme.borderCol;
+  rec.lineWidth = 1;
+  rec.stroke();
+
+  // Left label gutter
+  rec.font = `700 9.5px ${FONT}`;
+  rec.fillStyle = theme.mutedCol;
+  rec.fillText("VEL", layout.x + 8, y + 14);
+  rec.font = `500 8.5px ${FONT}`;
+  rec.fillText("ff / pp", layout.x + 8, y + h - 8);
+
+  // Midline (mf ~ 68%)
+  const midY = y + h - 4 - 0.68 * (h - 10);
+  rec.beginPath();
+  rec.moveTo(layout.gridX, midY);
+  rec.lineTo(layout.gridX + layout.gridW, midY);
+  rec.strokeStyle = theme.dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)";
+  rec.lineWidth = 0.8;
+  rec.stroke();
+  rec.restore();
+}
+
+export function drawPianoRollVelocityStemToCanvasIr(
+  rec: RecordingContext,
+  layout: PianoRollLayout,
+  bar: PianoRollBar,
+  opts: {
+    readonly isSelected: boolean;
+    readonly isActive: boolean;
+    readonly previewVelocity?: number;
+    readonly accentCol: string;
+    readonly dark: boolean;
+  },
+): void {
+  if (layout.velocityLaneH <= 0) return;
+  const vel = Math.max(0.05, Math.min(1, opts.previewVelocity ?? bar.velocity));
+  const laneTop = layout.velocityLaneY + 5;
+  const laneBottom = layout.velocityLaneY + layout.velocityLaneH - 4;
+  const stemX = bar.x + Math.min(8, bar.width * 0.35);
+  const stemTopY = laneBottom - vel * (laneBottom - laneTop);
+  const col = opts.isActive
+    ? "#7c3aed"
+    : opts.isSelected
+      ? opts.accentCol
+      : vel >= 0.88
+        ? "#dc2626"
+        : vel <= 0.42
+          ? "#0284c7"
+          : opts.dark
+            ? "#60a5fa"
+            : "#2563eb";
+
+  rec.save();
+  // Invisible wider hit pad for easy pointer grabbing
+  rec.fillStyle = "rgba(0,0,0,0.001)";
+  rec.fillRect(stemX - 8, layout.velocityLaneY, 16, layout.velocityLaneH);
+
+  rec.beginPath();
+  rec.moveTo(stemX, laneBottom);
+  rec.lineTo(stemX, stemTopY);
+  rec.strokeStyle = col;
+  rec.lineWidth = opts.isSelected || opts.isActive ? 2.8 : 2;
+  rec.stroke();
+
+  rec.beginPath();
+  rec.arc(stemX, stemTopY, opts.isSelected || opts.isActive ? 4.4 : 3.4, 0, Math.PI * 2);
+  rec.fillStyle = col;
+  rec.fill();
+  rec.strokeStyle = "#ffffff";
+  rec.lineWidth = 1.1;
+  rec.stroke();
+  rec.restore();
 }
 
 export function drawPianoRollPlayheadToCanvasIr(

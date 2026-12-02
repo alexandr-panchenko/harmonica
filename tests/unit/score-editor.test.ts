@@ -494,4 +494,89 @@ describe("EditableArrangement domain and reversible command system", () => {
     history.undo();
     expect(serializeArrangementToAbc(history.project.arrangement)).not.toContain("!ff!");
   });
+
+  test("coalesces slider expression undo, emits return-to-mf ABC & MusicXML dynamics, pastes events, and preserves imported MIDI velocity", async () => {
+    // 1. MIDI import preserves velocity into EditableEvent
+    const rawMidi = new Midi();
+    const tr = rawMidi.addTrack();
+    tr.addNote({ midi: 60, ticks: 0, durationTicks: 480, velocity: 0.96 });
+    tr.addNote({ midi: 64, ticks: 480, durationTicks: 480, velocity: 0.2 });
+    const importedProject = await importMidi(rawMidi.toArray(), "dynamic-import.mid");
+    const editableFromMidi = createEditableArrangementFromCandidate(importedProject);
+    expect(editableFromMidi.arrangement.events[0]!.velocity).toBeGreaterThanOrEqual(0.9);
+    expect(editableFromMidi.arrangement.events[1]!.velocity).toBeLessThanOrEqual(0.25);
+
+    // 2. Slider undo coalescing: 3 consecutive coalesced velocity changes undo in ONE step
+    const src = await makeFixtureProject([60, 62, 64, 67]);
+    const history = new EditorCommandHistory(createEditableArrangementFromCandidate(src));
+    const ids = history.project.arrangement.events.map((e) => e.id);
+    const origVel = history.project.arrangement.events[0]!.velocity;
+
+    history.execute({
+      type: "set-note-expression",
+      eventIds: [ids[0]!],
+      velocity: 0.75,
+      coalesce: false,
+    });
+    history.execute({
+      type: "set-note-expression",
+      eventIds: [ids[0]!],
+      velocity: 0.85,
+      coalesce: true,
+    });
+    history.execute({
+      type: "set-note-expression",
+      eventIds: [ids[0]!],
+      velocity: 0.96,
+      coalesce: true,
+    });
+    expect(history.project.arrangement.events[0]!.velocity).toBe(0.96);
+
+    // Imported fixture notes have velocity ~0.8 (f), so note 0 (ff) -> note 1 (f) emits !ff! then !f!
+    const abc = serializeArrangementToAbc(history.project.arrangement);
+    expect(abc).toContain("!ff!");
+    expect(abc).toContain("!f!");
+    const xml = serializeArrangementToMusicXml(history.project.arrangement);
+    expect(xml).toContain("<dynamics><ff/></dynamics>");
+    expect(xml).toContain("<dynamics><f/></dynamics>");
+    expect(xml).toContain('<sound dynamics="122"/>');
+
+    // When a subsequent note has undefined velocity (default mf), return-to-mf emits !mf! and <mf/>
+    const withDefaultSecond = {
+      ...history.project.arrangement,
+      events: history.project.arrangement.events.map((ev, idx) =>
+        idx === 1 ? { ...ev, velocity: undefined } : ev,
+      ),
+    };
+    expect(serializeArrangementToAbc(withDefaultSecond)).toContain("!mf!");
+    expect(serializeArrangementToMusicXml(withDefaultSecond)).toContain(
+      "<dynamics><mf/></dynamics>",
+    );
+
+    // Single undo reverts entire coalesced slider drag
+    history.undo();
+    expect(history.project.arrangement.events[0]!.velocity ?? null).toBe(origVel ?? null);
+
+    // 3. Paste / duplicate events preserves pitch, duration, velocity, and MIDI micro-timing
+    history.execute({
+      type: "paste-events",
+      afterEventId: ids[1],
+      events: [
+        {
+          kind: "note",
+          midi: 69,
+          durationTick: 480,
+          velocity: 0.95,
+          midiStartOffsetTick: 45,
+          midiGateRatio: 0.6,
+        },
+      ],
+    });
+    expect(history.project.arrangement.events).toHaveLength(5);
+    const pasted = history.project.arrangement.events[2]!;
+    expect(pasted.midi).toBe(69);
+    expect(pasted.velocity).toBe(0.95);
+    expect(pasted.midiStartOffsetTick).toBe(45);
+    expect(pasted.midiGateRatio).toBe(0.6);
+  });
 });

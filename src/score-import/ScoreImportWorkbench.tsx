@@ -25,6 +25,7 @@ import {
 } from "../score-editor/editorSelection";
 import {
   CANONICAL_PPQ,
+  type ClipboardEventData,
   type EditCommand,
   type EditableArrangementProject,
   type EditableEvent,
@@ -129,7 +130,7 @@ async function buildStarterProject(spec: StarterMelodySpec): Promise<Project> {
   let tick = 0;
   for (const n of spec.notes) {
     const dur = Math.round(n.beats * 480);
-    track.addNote({ midi: n.midi, ticks: tick, durationTicks: dur, velocity: 0.85 });
+    track.addNote({ midi: n.midi, ticks: tick, durationTicks: dur, velocity: 0.68 });
     tick += dur;
   }
   const imported = await importMidi(new Uint8Array(midi.toArray()), `${spec.id}.mid`);
@@ -704,6 +705,58 @@ export function ScoreImportWorkbench() {
     [activePart, activePartId, auditionNote, executeCommand, parts, selection.selectedIds],
   );
 
+  const [clipboardEvents, setClipboardEvents] = useState<ClipboardEventData[]>([]);
+
+  const serializeEventsToClipboard = useCallback(
+    (eventsToCopy: readonly EditableEvent[]): ClipboardEventData[] =>
+      eventsToCopy.map((ev) => ({
+        kind: ev.kind,
+        durationTick: ev.durationTick,
+        midi: ev.midi,
+        writtenPitch: ev.writtenPitch ? { ...ev.writtenPitch } : undefined,
+        tieIn: ev.tieIn,
+        tieOut: ev.tieOut,
+        velocity: ev.velocity,
+        midiStartOffsetTick: ev.midiStartOffsetTick,
+        midiGateRatio: ev.midiGateRatio,
+      })),
+    [],
+  );
+
+  const handleCopySelection = useCallback(() => {
+    if (!arrangement || selection.selectedIds.length === 0) return;
+    const idSet = new Set(selection.selectedIds);
+    const ordered = arrangement.events.filter((ev) => idSet.has(ev.id));
+    if (ordered.length === 0) return;
+    setClipboardEvents(serializeEventsToClipboard(ordered));
+  }, [arrangement, selection.selectedIds, serializeEventsToClipboard]);
+
+  const handlePasteSelection = useCallback(() => {
+    if (!arrangement || clipboardEvents.length === 0) return;
+    const idSet = new Set(selection.selectedIds);
+    const orderedSelected = arrangement.events.filter((ev) => idSet.has(ev.id));
+    const afterEventId = orderedSelected.at(-1)?.id ?? arrangement.events.at(-1)?.id;
+    executeCommand({
+      type: "paste-events",
+      afterEventId,
+      events: clipboardEvents,
+    });
+  }, [arrangement, clipboardEvents, executeCommand, selection.selectedIds]);
+
+  const handleDuplicateSelection = useCallback(() => {
+    if (!arrangement || selection.selectedIds.length === 0) return;
+    const idSet = new Set(selection.selectedIds);
+    const ordered = arrangement.events.filter((ev) => idSet.has(ev.id));
+    if (ordered.length === 0) return;
+    const clipped = serializeEventsToClipboard(ordered);
+    setClipboardEvents(clipped);
+    executeCommand({
+      type: "paste-events",
+      afterEventId: ordered.at(-1)?.id,
+      events: clipped,
+    });
+  }, [arrangement, executeCommand, selection.selectedIds, serializeEventsToClipboard]);
+
   // Keyboard shortcuts directly on the canvas
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -730,6 +783,27 @@ export function ScoreImportWorkbench() {
         const allIds = arrangement.events.map((ev) => ev.id);
         if (allIds.length > 0) {
           setSelection({ anchorId: allIds[0], selectedIds: allIds });
+        }
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c") {
+        if (selection.selectedIds.length > 0) {
+          e.preventDefault();
+          handleCopySelection();
+        }
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "v") {
+        if (clipboardEvents.length > 0) {
+          e.preventDefault();
+          handlePasteSelection();
+        }
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
+        if (selection.selectedIds.length > 0) {
+          e.preventDefault();
+          handleDuplicateSelection();
         }
         return;
       }
@@ -1467,6 +1541,16 @@ export function ScoreImportWorkbench() {
                   : selectSingleEvent(evId),
               );
             }}
+            onSelectEvents={(eventIds) => {
+              setOpenMenu(null);
+              if (eventIds.length > 0) {
+                setSelection({ anchorId: eventIds[0]!, selectedIds: eventIds });
+              }
+            }}
+            onCopySelection={handleCopySelection}
+            onPasteSelection={handlePasteSelection}
+            onDuplicateSelection={handleDuplicateSelection}
+            canPaste={clipboardEvents.length > 0}
             onExecuteCommand={executeCommand}
             onAuditionNote={auditionNote}
             onInputFromInstrument={handleInputFromInstrument}
