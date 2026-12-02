@@ -55,8 +55,11 @@ import {
   drawPianoRollGhostPartsToCanvasIr,
   drawPianoRollGridToCanvasIr,
   drawPianoRollKeyToCanvasIr,
+  drawPianoRollLeftStartHandleToCanvasIr,
   drawPianoRollPlayheadToCanvasIr,
   drawPianoRollResizeHandleToCanvasIr,
+  drawPianoRollVelocityLaneToCanvasIr,
+  drawPianoRollVelocityStemToCanvasIr,
   drawStaffMidiOverlayToCanvasIr,
   pianoRollPointToMidiAndTick,
   resolvePianoRollReorderTarget,
@@ -101,6 +104,11 @@ export interface CanvasStudioBoardProps {
     voiceFamily: PlaybackVoiceFamily,
   ) => void;
   readonly onSelectEvent: (eventId: string, shiftKey: boolean) => void;
+  readonly onSelectEvents?: (eventIds: string[]) => void;
+  readonly onCopySelection?: () => void;
+  readonly onPasteSelection?: () => void;
+  readonly onDuplicateSelection?: () => void;
+  readonly canPaste?: boolean;
   readonly onExecuteCommand: (command: EditCommand, targetPartId?: string) => void;
   readonly onAuditionNote: (midi: number, voiceFamily?: PlaybackVoiceFamily) => void;
   readonly onWebMidiStatusChange?: (info: {
@@ -212,12 +220,30 @@ export function CanvasStudioBoard({
   onSelectPart,
   onInputFromInstrument,
   onSelectEvent,
+  onSelectEvents,
+  onDuplicateSelection,
   onExecuteCommand,
   onAuditionNote,
 }: CanvasStudioBoardProps) {
   const [trayAccidental, setTrayAccidental] = useState<"flat" | "natural" | "sharp">("natural");
   const [editPillCollapsed, setEditPillCollapsed] = useState(false);
   const [showExpressionPanel, setShowExpressionPanel] = useState(false);
+  const [marqueeBox, setMarqueeBox] = useState<{
+    surface: "staff" | "piano-roll";
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+  } | null>(null);
+  const [prStartDrag, setPrStartDrag] = useState<{
+    eventId: string;
+    offsetTick: number;
+    previewOffsetX: number;
+  } | null>(null);
+  const [prVelocityDrag, setPrVelocityDrag] = useState<{
+    eventId: string;
+    velocity: number;
+  } | null>(null);
   const [selectionStretch, setSelectionStretch] = useState<{
     eventIds: readonly string[];
     scaleFactor: number;
@@ -250,6 +276,7 @@ export function CanvasStudioBoard({
   const [pianoRollResize, setPianoRollResize] = useState<{
     eventId: string;
     durationTick: number;
+    gateRatio?: number;
   } | null>(null);
   const [paletteGhost, setPaletteGhost] = useState<{
     tokenId: string;
@@ -263,11 +290,14 @@ export function CanvasStudioBoard({
 
   const mountedDynamicIdsRef = useRef<Set<string>>(new Set());
   const shiftKeyHeldRef = useRef(false);
+  const altKeyHeldRef = useRef(false);
+  const exprSliderDraggingRef = useRef(false);
   const syncingBoardSelectionRef = useRef(false);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       shiftKeyHeldRef.current = ev.shiftKey;
+      altKeyHeldRef.current = ev.altKey;
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKey);
@@ -532,6 +562,7 @@ export function CanvasStudioBoard({
     instOffsets,
     onSelectPart,
     onSelectEvent,
+    onSelectEvents,
     onExecuteCommand,
     onAuditionNote,
   });
@@ -555,6 +586,7 @@ export function CanvasStudioBoard({
     instOffsets,
     onSelectPart,
     onSelectEvent,
+    onSelectEvents,
     onExecuteCommand,
     onAuditionNote,
   };
@@ -1165,7 +1197,100 @@ export function CanvasStudioBoard({
             };
           }
 
-          // 3. Piano Roll: drag right-edge resize handle to change duration
+          // 2c. Piano Roll: drag velocity stem in Velocity Lane to adjust note volume + auto dynamics
+          const prVelId = reversedPath.find((id) => id.startsWith("pr-vel:") && !id.includes("/"));
+          if (prVelId) {
+            const evId = prVelId.slice("pr-vel:".length);
+            const pr = callbacksRef.current.pianoRollLayout;
+            const bar = pr.barByEventId.get(evId);
+            if (!bar || pr.velocityLaneH <= 0) return null;
+            const activeSel = callbacksRef.current.selectedEventIds;
+            const targetIds =
+              activeSel.length > 1 && activeSel.includes(evId) ? [...activeSel] : [evId];
+            if (!activeSel.includes(evId)) {
+              callbacksRef.current.onSelectEvent(evId, false);
+            }
+            const laneTop = pr.velocityLaneY + 5;
+            const laneBottom = pr.velocityLaneY + pr.velocityLaneH - 4;
+            const computeVel = (wy: number) =>
+              Math.max(
+                0.1,
+                Math.min(
+                  1,
+                  Math.round(((laneBottom - wy) / Math.max(1, laneBottom - laneTop)) * 50) / 50,
+                ),
+              );
+            let committedFirst = false;
+            const initialVel = computeVel(e.point.y);
+            setPrVelocityDrag({ eventId: evId, velocity: initialVel });
+            callbacksRef.current.onExecuteCommand({
+              type: "set-note-expression",
+              eventIds: targetIds,
+              velocity: initialVel,
+              coalesce: false,
+            });
+            committedFirst = true;
+            let lastVel = initialVel;
+            return {
+              drag: (world) => {
+                const vel = computeVel(world.y);
+                if (vel !== lastVel) {
+                  lastVel = vel;
+                  setPrVelocityDrag({ eventId: evId, velocity: vel });
+                  callbacksRef.current.onExecuteCommand({
+                    type: "set-note-expression",
+                    eventIds: targetIds,
+                    velocity: vel,
+                    coalesce: committedFirst,
+                  });
+                }
+              },
+              end: () => {
+                setPrVelocityDrag(null);
+              },
+            };
+          }
+
+          // 2d. Piano Roll: drag left-edge handle to adjust exact MIDI start offset without changing written beat
+          const prStartId = reversedPath.find(
+            (id) => id.startsWith("pr-start:") && !id.includes("/"),
+          );
+          if (prStartId) {
+            const evId = prStartId.slice("pr-start:".length);
+            const pr = callbacksRef.current.pianoRollLayout;
+            const bar = pr.barByEventId.get(evId);
+            if (!bar) return null;
+            callbacksRef.current.onSelectEvent(evId, false);
+            const startX = e.point.x;
+            const baseOffset = bar.midiStartOffsetTick;
+            let nextOffset = baseOffset;
+            return {
+              drag: (world) => {
+                const deltaTicks = Math.round((world.x - startX) / pr.pxPerTick / 15) * 15;
+                const clamped = Math.max(-240, Math.min(240, baseOffset + deltaTicks));
+                if (clamped !== nextOffset) {
+                  nextOffset = clamped;
+                  setPrStartDrag({
+                    eventId: evId,
+                    offsetTick: clamped,
+                    previewOffsetX: (clamped - baseOffset) * pr.pxPerTick,
+                  });
+                }
+              },
+              end: () => {
+                setPrStartDrag(null);
+                if (nextOffset !== baseOffset) {
+                  callbacksRef.current.onExecuteCommand({
+                    type: "set-note-expression",
+                    eventIds: [evId],
+                    midiStartOffsetTick: nextOffset,
+                  });
+                }
+              },
+            };
+          }
+
+          // 3. Piano Roll: drag right-edge resize handle to change duration (or Alt-drag for exact MIDI gate ratio!)
           const resizeId = reversedPath.find(
             (id) => id.startsWith("pr-resize:") && !id.includes("/"),
           );
@@ -1174,19 +1299,44 @@ export function CanvasStudioBoard({
             const bar = callbacksRef.current.pianoRollLayout.barByEventId.get(evId);
             if (!bar) return null;
             callbacksRef.current.onSelectEvent(evId, false);
+            const isGateMode = altKeyHeldRef.current;
             let nextTicks = bar.durationTick;
+            let nextGate = bar.midiGateRatio;
             return {
               drag: (world) => {
                 const rawTicks = (world.x - bar.x) / callbacksRef.current.pianoRollLayout.pxPerTick;
-                const snapped = snapDurationTick(Math.max(240, rawTicks));
-                if (snapped !== nextTicks) {
-                  nextTicks = snapped;
-                  setPianoRollResize({ eventId: evId, durationTick: snapped });
+                if (isGateMode) {
+                  const ratio = Math.max(
+                    0.15,
+                    Math.min(1.15, Math.round((rawTicks / bar.durationTick) * 20) / 20),
+                  );
+                  if (ratio !== nextGate) {
+                    nextGate = ratio;
+                    setPianoRollResize({
+                      eventId: evId,
+                      durationTick: Math.round(bar.durationTick * ratio),
+                      gateRatio: ratio,
+                    });
+                  }
+                } else {
+                  const snapped = snapDurationTick(Math.max(240, rawTicks));
+                  if (snapped !== nextTicks) {
+                    nextTicks = snapped;
+                    setPianoRollResize({ eventId: evId, durationTick: snapped });
+                  }
                 }
               },
               end: () => {
                 setPianoRollResize(null);
-                if (nextTicks !== bar.durationTick) {
+                if (isGateMode) {
+                  if (nextGate !== bar.midiGateRatio) {
+                    callbacksRef.current.onExecuteCommand({
+                      type: "set-note-expression",
+                      eventIds: [evId],
+                      midiGateRatio: nextGate,
+                    });
+                  }
+                } else if (nextTicks !== bar.durationTick) {
                   callbacksRef.current.onExecuteCommand({
                     type: "set-duration",
                     eventId: evId,
@@ -1305,26 +1455,68 @@ export function CanvasStudioBoard({
             };
           }
 
-          // 5. Piano Roll: click/tap empty grid cell to add a chromatic MIDI note right there
+          // 5. Piano Roll: click/tap empty grid cell to add a note, OR drag to marquee-select multiple MIDI bars!
           const prGridBg = reversedPath.find((id) => id === "pr-grid-bg");
           if (prGridBg) {
-            const target = pianoRollPointToMidiAndTick(
-              callbacksRef.current.pianoRollLayout,
-              e.point.x,
-              e.point.y,
-            );
-            if (target) {
-              callbacksRef.current.onExecuteCommand({
-                type: "insert-event",
-                placement: "at-tick",
-                atTick: target.tick,
-                kind: "note",
-                durationTick: 960,
-                midi: target.midi,
-              });
-              callbacksRef.current.onAuditionNote(target.midi);
-            }
-            return { drag: () => {}, end: () => {} };
+            const startX = e.point.x;
+            const startY = e.point.y;
+            let dragged = false;
+            let lastX = startX;
+            let lastY = startY;
+            return {
+              drag: (world) => {
+                if (Math.hypot(world.x - startX, world.y - startY) > 8) {
+                  dragged = true;
+                  lastX = world.x;
+                  lastY = world.y;
+                  setMarqueeBox({
+                    surface: "piano-roll",
+                    startX,
+                    startY,
+                    curX: world.x,
+                    curY: world.y,
+                  });
+                }
+              },
+              end: () => {
+                setMarqueeBox(null);
+                if (dragged) {
+                  const minX = Math.min(startX, lastX);
+                  const maxX = Math.max(startX, lastX);
+                  const minY = Math.min(startY, lastY);
+                  const maxY = Math.max(startY, lastY);
+                  const hits = callbacksRef.current.pianoRollLayout.bars
+                    .filter(
+                      (b) =>
+                        b.x + b.width >= minX &&
+                        b.x <= maxX &&
+                        b.y + b.height >= minY &&
+                        b.y <= maxY,
+                    )
+                    .map((b) => b.eventId);
+                  if (hits.length > 0) {
+                    callbacksRef.current.onSelectEvents?.(hits);
+                  }
+                } else {
+                  const target = pianoRollPointToMidiAndTick(
+                    callbacksRef.current.pianoRollLayout,
+                    startX,
+                    startY,
+                  );
+                  if (target) {
+                    callbacksRef.current.onExecuteCommand({
+                      type: "insert-event",
+                      placement: "at-tick",
+                      atTick: target.tick,
+                      kind: "note",
+                      durationTick: 960,
+                      midi: target.midi,
+                    });
+                    callbacksRef.current.onAuditionNote(target.midi);
+                  }
+                }
+              },
+            };
           }
 
           // 6. Pressing an interactive hole / key / tine / string is handled on pointerdown via instHitZonesRef
@@ -1397,6 +1589,65 @@ export function CanvasStudioBoard({
                 });
               },
               end: () => {},
+            };
+          }
+
+          // 10. Staff marquee (rubber-band) drag selection inside empty Score Card body
+          if (
+            callbacksRef.current.viewMode !== "piano-roll" &&
+            e.point.x >= callbacksRef.current.scoreCardX + 8 &&
+            e.point.x <= callbacksRef.current.scoreCardX + CARD_WIDTH - 8 &&
+            e.point.y >= callbacksRef.current.scoreCardY + TITLE_BAR_H + 2 &&
+            e.point.y <= callbacksRef.current.scoreCardY + callbacksRef.current.scoreCardH - 4
+          ) {
+            const startX = e.point.x;
+            const startY = e.point.y;
+            let dragged = false;
+            let lastX = startX;
+            let lastY = startY;
+            return {
+              drag: (world) => {
+                if (Math.hypot(world.x - startX, world.y - startY) > 8) {
+                  dragged = true;
+                  lastX = world.x;
+                  lastY = world.y;
+                  setMarqueeBox({
+                    surface: "staff",
+                    startX,
+                    startY,
+                    curX: world.x,
+                    curY: world.y,
+                  });
+                }
+              },
+              end: () => {
+                setMarqueeBox(null);
+                if (!dragged) return;
+                const minX = Math.min(startX, lastX);
+                const maxX = Math.max(startX, lastX);
+                const minY = Math.min(startY, lastY);
+                const maxY = Math.max(startY, lastY);
+                const hitSet = new Set<string>();
+                for (const lane of callbacksRef.current.partLanes) {
+                  if (lane.part.id !== callbacksRef.current.activePartId || !lane.engraved)
+                    continue;
+                  for (const g of lane.engraved.eventGroups) {
+                    const gx1 = lane.staffX + g.x;
+                    const gy1 = lane.staffY + g.y;
+                    const gx2 = gx1 + g.width;
+                    const gy2 = gy1 + g.height;
+                    if (gx2 >= minX && gx1 <= maxX && gy2 >= minY && gy1 <= maxY) {
+                      hitSet.add(g.eventId);
+                    }
+                  }
+                }
+                if (hitSet.size > 0) {
+                  const orderedHits = callbacksRef.current.arrangement.events
+                    .filter((ev) => hitSet.has(ev.id))
+                    .map((ev) => ev.id);
+                  callbacksRef.current.onSelectEvents?.(orderedHits);
+                }
+              },
             };
           }
 
@@ -1841,23 +2092,30 @@ export function CanvasStudioBoard({
         );
       }
 
-      // Interactive MIDI note bars + right-edge duration resize handles
+      // Interactive MIDI note bars + left MIDI start handles + right-edge duration/gate resize handles
+      const isMultiPrDrag =
+        Boolean(pianoRollDrag) && selectedSet.size > 1 && selectedSet.has(pianoRollDrag!.eventId);
       for (const bar of pianoRollLayout.bars) {
         const nid = `pr-note:${bar.eventId}`;
         nextDynamicIds.add(nid);
+        const isSel = selectedSet.has(bar.eventId);
         const dragForThis = pianoRollDrag?.eventId === bar.eventId ? pianoRollDrag : null;
         const resizeForThis = pianoRollResize?.eventId === bar.eventId ? pianoRollResize : null;
+        const startForThis = prStartDrag?.eventId === bar.eventId ? prStartDrag : null;
+        const groupMidiDelta =
+          dragForThis?.deltaSemitones ??
+          (isMultiPrDrag && isSel ? pianoRollDrag?.deltaSemitones : undefined);
 
         board.drawGroup(
           nid,
           (rec) => {
             drawPianoRollBarToCanvasIr(rec, pianoRollLayout, bar, {
               theme: prTheme,
-              isSelected: selectedSet.has(bar.eventId),
+              isSelected: isSel,
               isPlaying: playingEvent?.id === bar.eventId,
               isOutOfRange: outOfRangeEventIds.has(bar.eventId),
-              dragMidiDelta: dragForThis?.deltaSemitones,
-              dragDeltaX: dragForThis?.deltaX,
+              dragMidiDelta: groupMidiDelta,
+              dragDeltaX: dragForThis?.deltaX ?? startForThis?.previewOffsetX,
               dragDelete: dragForThis?.deleteIntent,
               resizeDurationTick: resizeForThis?.durationTick,
             });
@@ -1870,6 +2128,26 @@ export function CanvasStudioBoard({
             snap: false,
           },
         );
+
+        if (isSel || startForThis) {
+          const sid = `pr-start:${bar.eventId}`;
+          nextDynamicIds.add(sid);
+          board.drawGroup(
+            sid,
+            (rec) => {
+              drawPianoRollLeftStartHandleToCanvasIr(rec, bar, {
+                active: Boolean(startForThis),
+                previewOffsetX: startForThis?.previewOffsetX,
+              });
+            },
+            {
+              role: "button",
+              label: `Adjust ${noteName(bar.midi)} MIDI start offset`,
+              eventId: bar.eventId,
+              snap: false,
+            },
+          );
+        }
 
         const rid = `pr-resize:${bar.eventId}`;
         nextDynamicIds.add(rid);
@@ -1885,11 +2163,47 @@ export function CanvasStudioBoard({
           },
           {
             role: "button",
-            label: `Resize ${noteName(bar.midi)} duration`,
+            label: `Resize ${noteName(bar.midi)} duration (Alt-drag for MIDI gate)`,
             eventId: bar.eventId,
             snap: false,
           },
         );
+      }
+
+      // Interactive Velocity Lane below Piano Roll grid
+      if (pianoRollLayout.velocityLaneH > 0) {
+        nextDynamicIds.add("pr-velocity-lane-bg");
+        board.drawGroup(
+          "pr-velocity-lane-bg",
+          (rec) => {
+            drawPianoRollVelocityLaneToCanvasIr(rec, pianoRollLayout, prTheme);
+          },
+          { role: "presentation", label: "Velocity lane", snap: false },
+        );
+
+        for (const bar of pianoRollLayout.bars) {
+          const vid = `pr-vel:${bar.eventId}`;
+          nextDynamicIds.add(vid);
+          const isVelActive = prVelocityDrag?.eventId === bar.eventId;
+          board.drawGroup(
+            vid,
+            (rec) => {
+              drawPianoRollVelocityStemToCanvasIr(rec, pianoRollLayout, bar, {
+                isSelected: selectedSet.has(bar.eventId),
+                isActive: isVelActive,
+                previewVelocity: isVelActive ? prVelocityDrag?.velocity : undefined,
+                accentCol,
+                dark,
+              });
+            },
+            {
+              role: "button",
+              label: `Velocity ${Math.round(bar.velocity * 100)}% (${dynamicMarkingForVelocity(bar.velocity)})`,
+              eventId: bar.eventId,
+              snap: false,
+            },
+          );
+        }
       }
 
       // Multi-note phrase time-stretch handle on the Piano Roll (drag left/right to scale all selected durations!)
@@ -2163,7 +2477,7 @@ export function CanvasStudioBoard({
       }
     }
 
-    // 5. Live Playhead + Staff Duration Resize Ghost + Phrase Stretch Ghost + Palette Drag Insertion Ghost (non-hitting, drawn above notes)
+    // 5. Live Playhead + Multi-Note Drag Ghosts + Marquee Box + Staff/Piano Roll Resize & Expression Badges
     board.drawGroup(
       "score-playhead",
       (rec) => {
@@ -2276,6 +2590,94 @@ export function CanvasStudioBoard({
           rec.textAlign = "center";
           rec.fillText(badge, gx + gw, gy - 9.5);
           rec.textAlign = "start";
+        }
+
+        // Live multi-note staff vertical drag ghost preview for all other selected notes
+        if (
+          dragPreview &&
+          dragPreview.deltaSteps !== 0 &&
+          viewMode !== "piano-roll" &&
+          selectedSet.size > 1 &&
+          selectedSet.has(dragPreview.eventId)
+        ) {
+          const dy = -dragPreview.deltaSteps * 5.2;
+          rec.save();
+          for (const lane of activePartLanes) {
+            if (!lane.engraved) continue;
+            for (const g of lane.engraved.eventGroups) {
+              if (
+                !selectedSet.has(g.eventId) ||
+                g.eventId === dragPreview.eventId ||
+                g.kind !== "note"
+              ) {
+                continue;
+              }
+              const cx = lane.staffX + g.x + g.width * 0.5;
+              const cy = lane.staffY + g.noteheadY + dy;
+              rec.beginPath();
+              rec.ellipse(cx, cy, 6.2, 4.4, -0.32, 0, Math.PI * 2);
+              rec.fillStyle = "rgba(37, 99, 235, 0.42)";
+              rec.fill();
+              rec.strokeStyle = "#2563eb";
+              rec.lineWidth = 1.4;
+              rec.stroke();
+            }
+          }
+          rec.restore();
+        }
+
+        // Live marquee rubber-band selection box (Staff & Piano Roll)
+        if (marqueeBox) {
+          const mx = Math.min(marqueeBox.startX, marqueeBox.curX);
+          const my = Math.min(marqueeBox.startY, marqueeBox.curY);
+          const mw = Math.abs(marqueeBox.curX - marqueeBox.startX);
+          const mh = Math.abs(marqueeBox.curY - marqueeBox.startY);
+          rec.save();
+          rec.beginPath();
+          rec.roundRect(mx, my, mw, mh, 4);
+          rec.fillStyle = "rgba(37, 99, 235, 0.14)";
+          rec.fill();
+          rec.setLineDash([5, 3]);
+          rec.strokeStyle = "#2563eb";
+          rec.lineWidth = 1.6;
+          rec.stroke();
+          rec.restore();
+        }
+
+        // Live badge for Piano Roll direct MIDI Start offset, MIDI Gate (Alt-drag), or Velocity Lane drag
+        if (viewMode === "piano-roll") {
+          const badgeTarget = prStartDrag
+            ? {
+                bar: pianoRollLayout.barByEventId.get(prStartDrag.eventId),
+                text: `Start ${prStartDrag.offsetTick >= 0 ? "+" : ""}${prStartDrag.offsetTick}t`,
+                color: "#d97706",
+              }
+            : pianoRollResize?.gateRatio !== undefined
+              ? {
+                  bar: pianoRollLayout.barByEventId.get(pianoRollResize.eventId),
+                  text: `Gate ${Math.round(pianoRollResize.gateRatio * 100)}%`,
+                  color: "#7c3aed",
+                }
+              : prVelocityDrag
+                ? {
+                    bar: pianoRollLayout.barByEventId.get(prVelocityDrag.eventId),
+                    text: `${Math.round(prVelocityDrag.velocity * 100)}% ${dynamicMarkingForVelocity(prVelocityDrag.velocity)}`,
+                    color: "#7c3aed",
+                  }
+                : null;
+          if (badgeTarget?.bar) {
+            const bx = badgeTarget.bar.x + badgeTarget.bar.width / 2;
+            const by = prVelocityDrag ? pianoRollLayout.velocityLaneY - 6 : badgeTarget.bar.y - 8;
+            rec.beginPath();
+            rec.roundRect(bx - 34, by - 16, 68, 17, 5);
+            rec.fillStyle = badgeTarget.color;
+            rec.fill();
+            rec.font = `700 10px ${FONT}`;
+            rec.fillStyle = "#ffffff";
+            rec.textAlign = "center";
+            rec.fillText(badgeTarget.text, bx, by - 4);
+            rec.textAlign = "start";
+          }
         }
 
         // Live vertical swap/reorder insertion indicator when dragging a note horizontally
@@ -2564,6 +2966,9 @@ export function CanvasStudioBoard({
     dragPreview,
     staffResize,
     selectionStretch,
+    marqueeBox,
+    prStartDrag,
+    prVelocityDrag,
     pianoRollDrag,
     pianoRollResize,
     paletteGhost,
@@ -2983,6 +3388,14 @@ export function CanvasStudioBoard({
                 </button>
                 <button
                   type="button"
+                  data-testid="canvas-duplicate-btn"
+                  title="Duplicate selection (Ctrl/Cmd+D)"
+                  onClick={() => onDuplicateSelection?.()}
+                >
+                  Dup
+                </button>
+                <button
+                  type="button"
                   data-testid="canvas-expression-btn"
                   className={showExpressionPanel ? "active" : ""}
                   disabled={selectedEvent.kind !== "note"}
@@ -3055,14 +3468,20 @@ export function CanvasStudioBoard({
                 max={100}
                 step={2}
                 value={Math.round((selectedEvent.velocity ?? 0.68) * 100)}
-                onChange={(e) =>
+                onPointerDown={() => {
+                  exprSliderDraggingRef.current = false;
+                }}
+                onChange={(e) => {
+                  const shouldCoalesce = exprSliderDraggingRef.current;
+                  exprSliderDraggingRef.current = true;
                   onExecuteCommand({
                     type: "set-note-expression",
                     eventIds:
                       selectedEventIds.length > 0 ? [...selectedEventIds] : [selectedEvent.id],
                     velocity: Number(e.target.value) / 100,
-                  })
-                }
+                    coalesce: shouldCoalesce,
+                  });
+                }}
               />
               <span className="expr-val">
                 {Math.round((selectedEvent.velocity ?? 0.68) * 100)}% (
@@ -3080,14 +3499,20 @@ export function CanvasStudioBoard({
                 max={115}
                 step={5}
                 value={Math.round((selectedEvent.midiGateRatio ?? 1) * 100)}
-                onChange={(e) =>
+                onPointerDown={() => {
+                  exprSliderDraggingRef.current = false;
+                }}
+                onChange={(e) => {
+                  const shouldCoalesce = exprSliderDraggingRef.current;
+                  exprSliderDraggingRef.current = true;
                   onExecuteCommand({
                     type: "set-note-expression",
                     eventIds:
                       selectedEventIds.length > 0 ? [...selectedEventIds] : [selectedEvent.id],
                     midiGateRatio: Number(e.target.value) / 100,
-                  })
-                }
+                    coalesce: shouldCoalesce,
+                  });
+                }}
               />
               <span className="expr-val">
                 {Math.round(selectedEvent.durationTick * (selectedEvent.midiGateRatio ?? 1))}/
@@ -3107,14 +3532,20 @@ export function CanvasStudioBoard({
                 max={240}
                 step={15}
                 value={selectedEvent.midiStartOffsetTick ?? 0}
-                onChange={(e) =>
+                onPointerDown={() => {
+                  exprSliderDraggingRef.current = false;
+                }}
+                onChange={(e) => {
+                  const shouldCoalesce = exprSliderDraggingRef.current;
+                  exprSliderDraggingRef.current = true;
                   onExecuteCommand({
                     type: "set-note-expression",
                     eventIds:
                       selectedEventIds.length > 0 ? [...selectedEventIds] : [selectedEvent.id],
                     midiStartOffsetTick: Number(e.target.value),
-                  })
-                }
+                    coalesce: shouldCoalesce,
+                  });
+                }}
               />
               <span className="expr-val">
                 {(selectedEvent.midiStartOffsetTick ?? 0) > 0 ? "+" : ""}

@@ -205,6 +205,10 @@ export function interpret(
       rests++;
     }
     const midi = n.midi + settings.octaveShift * 12;
+    const normalizedVelocity =
+      n.velocity !== undefined && n.velocity > 0
+        ? Math.max(0.05, Math.min(1, Math.round((n.velocity / 127) * 100) / 100))
+        : undefined;
     events.push({
       id: `${sourceHash.slice(0, 12)}-n${i}`,
       kind: "note",
@@ -213,6 +217,7 @@ export function interpret(
       startBeat: start / CANONICAL_PPQ,
       durationBeats: duration / CANONICAL_PPQ,
       measureIndex: Math.floor(start / (CANONICAL_PPQ * settings.meter.numerator)),
+      ...(normalizedVelocity !== undefined ? { velocity: normalizedVelocity } : {}),
     });
     cursor = start + duration;
   }

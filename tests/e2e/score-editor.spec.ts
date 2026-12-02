@@ -514,6 +514,65 @@ test("multi-note selection drag-transpose, phrase time-stretch, exact MIDI timin
   expect(pageErrors).toEqual([]);
 });
 
+test("marquee selection, duplicate phrase, and Piano Roll velocity lane + MIDI start handle work cleanly", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "desktop marquee & velocity lane workflow");
+  const pageErrors: string[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+
+  await page.goto("tools/score-import/");
+  await expect(page.getByTestId("canvas-ir-board")).toBeVisible();
+
+  const readout = page.getByTestId("canvas-selected-readout");
+  const notes = page.getByRole("button", { name: /^Note / });
+  await expect(notes.first()).toBeVisible();
+  const initialCount = await notes.count();
+  expect(initialCount).toBeGreaterThanOrEqual(4);
+
+  // 1. Marquee drag selection across the first 3 notes on the Staff
+  const firstBox = await notes.nth(0).boundingBox();
+  const thirdBox = await notes.nth(2).boundingBox();
+  expect(firstBox).not.toBeNull();
+  expect(thirdBox).not.toBeNull();
+  const startX = firstBox!.x - 14;
+  const startY = firstBox!.y - 22;
+  const endX = thirdBox!.x + thirdBox!.width + 10;
+  const endY = thirdBox!.y + thirdBox!.height + 22;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(endX, endY, { steps: 6 });
+  await page.mouse.up();
+  await expect(readout).toContainText("selected)");
+
+  // 2. Duplicate selected phrase via the Dup button
+  await page.getByTestId("canvas-duplicate-btn").click();
+  await expect(notes).toHaveCount(initialCount + 3);
+
+  // 3. Switch to Piano Roll and verify Velocity Lane stems + left MIDI start handle
+  await page.getByRole("button", { name: "Roll", exact: true }).click();
+  const velStems = page.getByRole("button", { name: /^Velocity / });
+  await expect(velStems.first()).toBeVisible();
+
+  const startHandles = page.getByRole("button", { name: /MIDI start offset$/ });
+  await expect(startHandles.first()).toBeVisible();
+
+  // Drag first velocity stem upward toward ff
+  const vBox = await velStems.first().boundingBox();
+  expect(vBox).not.toBeNull();
+  const vx = vBox!.x + vBox!.width / 2;
+  const vy = vBox!.y + vBox!.height / 2;
+  await page.mouse.move(vx, vy);
+  await page.mouse.down();
+  await page.mouse.move(vx, vBox!.y + 4, { steps: 5 });
+  await page.mouse.up();
+
+  await expect(page.getByTestId("canvas-expression-btn")).toContainText("ff");
+  await page.screenshot({ path: "/tmp/canvas-studio-piano-roll-velocity-lane.png" });
+
+  expect(pageErrors).toEqual([]);
+});
+
 test("phone Canvas Studio keeps viewport overflow-free and floating edit pill usable", async ({
   page,
 }, testInfo) => {

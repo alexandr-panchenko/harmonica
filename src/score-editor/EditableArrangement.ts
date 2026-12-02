@@ -301,6 +301,7 @@ export function createEditableArrangementFromCandidate(
       writtenPitch,
       tieIn: isNote ? src.tie === "continue" || src.tie === "end" : undefined,
       tieOut: isNote ? src.tie === "start" || src.tie === "continue" : undefined,
+      ...(isNote && src.velocity !== undefined ? { velocity: src.velocity } : {}),
       sourceEventIds: [src.id],
       warnings: eventWarnings.map((w) => ({ ...w })),
       origin: "imported",
@@ -759,6 +760,61 @@ export function applyEditCommand(
       break;
     }
 
+    case "paste-events": {
+      if (command.events.length === 0) {
+        description = "Nothing to paste";
+        break;
+      }
+      const insertAfterIdx = command.afterEventId
+        ? events.findIndex((e) => e.id === command.afterEventId)
+        : events.length - 1;
+      const insertAt = insertAfterIdx >= 0 ? insertAfterIdx + 1 : events.length;
+      const pasted: EditableEvent[] = command.events.map((clip, i) => {
+        const id = deriveEventId(sourceHash, candidateId, nextSeq, i);
+        if (clip.kind === "rest") {
+          return {
+            id,
+            kind: "rest",
+            startTick: 0,
+            durationTick: Math.max(1, Math.round(clip.durationTick)),
+            sourceEventIds: [],
+            warnings: [],
+            origin: "inserted",
+          };
+        }
+        const midi = clip.midi ?? 60;
+        const writtenPitch = clip.writtenPitch
+          ? { ...clip.writtenPitch }
+          : writtenPitchFromMidiAndPolicy(midi, arrangement.key.prefer);
+        return {
+          id,
+          kind: "note",
+          startTick: 0,
+          durationTick: Math.max(1, Math.round(clip.durationTick)),
+          midi,
+          writtenPitch,
+          tieIn: clip.tieIn,
+          tieOut: clip.tieOut,
+          ...(clip.velocity !== undefined ? { velocity: clip.velocity } : {}),
+          ...(clip.midiStartOffsetTick !== undefined
+            ? { midiStartOffsetTick: clip.midiStartOffsetTick }
+            : {}),
+          ...(clip.midiGateRatio !== undefined ? { midiGateRatio: clip.midiGateRatio } : {}),
+          sourceEventIds: [],
+          warnings: [],
+          origin: "inserted",
+        };
+      });
+      if (pasted.length > 0) {
+        delete pasted[0]!.tieIn;
+        delete pasted.at(-1)!.tieOut;
+      }
+      events.splice(insertAt, 0, ...pasted);
+      selectedEventIds = pasted.map((e) => e.id);
+      description = `Pasted ${pasted.length} event${pasted.length === 1 ? "" : "s"}`;
+      break;
+    }
+
     case "crop-to-selection": {
       if (command.eventIds.length === 0) {
         throw new Error("Select one or more events to crop.");
@@ -899,13 +955,23 @@ export class EditorCommandHistory {
   }
 
   execute(command: EditCommand): CommandApplicationResult {
+    const lastCmd = this.currentProject.editLog.at(-1);
+    const shouldCoalesce =
+      command.type === "set-note-expression" &&
+      Boolean(command.coalesce) &&
+      this.past.length > 0 &&
+      lastCmd?.type === "set-note-expression" &&
+      lastCmd.eventIds.join(",") === command.eventIds.join(",");
+
     const prevSnapshot = {
       project: this.currentProject,
       selection: [...this.currentSelection],
       description: this.lastActionDescription,
     };
     const result = applyEditCommand(this.currentProject, command);
-    this.past.push(prevSnapshot);
+    if (!shouldCoalesce) {
+      this.past.push(prevSnapshot);
+    }
     this.future = [];
     this.currentProject = result.project;
     if (result.selectedEventIds.length > 0) {

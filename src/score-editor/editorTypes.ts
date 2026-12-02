@@ -177,6 +177,26 @@ export interface SetNoteExpressionCommand {
   velocity?: number;
   midiStartOffsetTick?: number;
   midiGateRatio?: number;
+  /** When true, merges with an immediately preceding set-note-expression on the same eventIds in the Undo stack */
+  coalesce?: boolean;
+}
+
+export interface ClipboardEventData {
+  kind: "note" | "rest";
+  durationTick: number;
+  midi?: number;
+  writtenPitch?: WrittenPitch;
+  tieIn?: boolean;
+  tieOut?: boolean;
+  velocity?: number;
+  midiStartOffsetTick?: number;
+  midiGateRatio?: number;
+}
+
+export interface PasteEventsCommand {
+  type: "paste-events";
+  afterEventId?: string;
+  events: ClipboardEventData[];
 }
 
 export type EditCommand =
@@ -195,6 +215,7 @@ export type EditCommand =
   | ShiftOctaveCommand
   | ScaleSelectionDurationsCommand
   | SetNoteExpressionCommand
+  | PasteEventsCommand
   | CropToSelectionCommand
   | SetMetadataCommand;
 

@@ -161,8 +161,12 @@ export function serializeArrangementToAbcWithMap(
   if (hasRange) {
     for (const seg of allSegments) {
       if (seg.measureIndex >= startMeasure) break;
-      if (seg.kind === "note" && seg.velocity !== undefined) {
-        lastDynamic = dynamicMarkingForVelocity(seg.velocity);
+      if (seg.kind === "note") {
+        if (seg.velocity !== undefined) {
+          lastDynamic = dynamicMarkingForVelocity(seg.velocity);
+        } else if (lastDynamic !== null && lastDynamic !== "mf") {
+          lastDynamic = "mf";
+        }
       }
     }
   }
@@ -179,9 +183,14 @@ export function serializeArrangementToAbcWithMap(
     const durToken = formatAbcDurationUnits(seg.durationTick, 240);
     const tieSuffix = seg.kind === "note" && seg.tieStart ? "-" : "";
     let dynamicPrefix = "";
-    if (seg.kind === "note" && seg.velocity !== undefined) {
+    if (seg.kind === "note") {
       const dyn = dynamicMarkingForVelocity(seg.velocity);
-      if (dyn !== lastDynamic) {
+      if (lastDynamic === null) {
+        if (dyn !== "mf") {
+          dynamicPrefix = `!${dyn}!`;
+          lastDynamic = dyn;
+        }
+      } else if (dyn !== lastDynamic) {
         dynamicPrefix = `!${dyn}!`;
         lastDynamic = dyn;
       }
@@ -416,63 +425,7 @@ const escapeXml = (s: string) =>
   );
 
 export function serializeArrangementToMusicXml(arrangement: EditableArrangement): string {
-  const segments = buildMeasureAlignedSegments(arrangement);
-  const measures = new Map<number, SerializedSegment[]>();
-  for (const seg of segments) {
-    const list = measures.get(seg.measureIndex) ?? [];
-    list.push(seg);
-    measures.set(seg.measureIndex, list);
-  }
-  if (measures.size === 0) {
-    measures.set(0, []);
-  }
-
-  const keyName = `${arrangement.key.tonic}${arrangement.key.mode === "minor" ? "m" : ""}`;
-  const fifths = KEY_FIFTHS[keyName] ?? KEY_FIFTHS[arrangement.key.tonic] ?? 0;
-
-  const sortedIndices = [...measures.keys()].sort((a, b) => a - b);
-  const xmlMeasures = sortedIndices
-    .map((mIndex, idx) => {
-      const attrs =
-        idx === 0
-          ? `<attributes><divisions>${CANONICAL_PPQ}</divisions><key><fifths>${fifths}</fifths><mode>${escapeXml(arrangement.key.mode || "major")}</mode></key><time><beats>${arrangement.meter.numerator}</beats><beat-type>${arrangement.meter.denominator}</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes><direction placement="above"><sound tempo="${arrangement.tempoQpm}"/></direction>`
-          : "";
-      const notesXml = (measures.get(mIndex) ?? [])
-        .map((seg) => {
-          const { type, dots } = xmlNoteTypeAndDots(seg.durationTick);
-          const dotXml = "<dot/>".repeat(dots);
-          if (seg.kind === "rest") {
-            return `<note><rest/><duration>${seg.durationTick}</duration><voice>1</voice><type>${type}</type>${dotXml}</note>`;
-          }
-          const w =
-            seg.writtenPitch ??
-            writtenPitchFromMidiAndPolicy(seg.midi ?? 60, arrangement.key.prefer);
-          const alterXml =
-            w.accidental === "sharp"
-              ? "<alter>1</alter>"
-              : w.accidental === "flat"
-                ? "<alter>-1</alter>"
-                : "";
-          const accXml =
-            w.accidental === "sharp"
-              ? "<accidental>sharp</accidental>"
-              : w.accidental === "flat"
-                ? "<accidental>flat</accidental>"
-                : w.accidental === "natural"
-                  ? "<accidental>natural</accidental>"
-                  : "";
-          const tieXml = `${seg.tieEnd ? '<tie type="stop"/>' : ""}${seg.tieStart ? '<tie type="start"/>' : ""}`;
-          const notationsXml =
-            seg.tieEnd || seg.tieStart
-              ? `<notations>${seg.tieEnd ? '<tied type="stop"/>' : ""}${seg.tieStart ? '<tied type="start"/>' : ""}</notations>`
-              : "";
-          return `<note><pitch><step>${w.step}</step>${alterXml}<octave>${w.octave}</octave></pitch><duration>${seg.durationTick}</duration>${tieXml}<voice>1</voice><type>${type}</type>${dotXml}${accXml}${notationsXml}</note>`;
-        })
-        .join("");
-      return `<measure number="${mIndex + 1}">${attrs}${notesXml}</measure>`;
-    })
-    .join("");
-
+  const xmlMeasures = buildMusicXmlMeasuresForArrangement(arrangement);
   const creatorXml = arrangement.composer
     ? `<identification><creator type="composer">${escapeXml(arrangement.composer)}</creator></identification>`
     : "";
@@ -693,6 +646,7 @@ function buildMusicXmlMeasuresForArrangement(arrangement: EditableArrangement): 
   const keyName = `${arrangement.key.tonic}${arrangement.key.mode === "minor" ? "m" : ""}`;
   const fifths = KEY_FIFTHS[keyName] ?? KEY_FIFTHS[arrangement.key.tonic] ?? 0;
   const sortedIndices = [...measures.keys()].sort((a, b) => a - b);
+  let lastDynamic: DynamicMarking | null = null;
   return sortedIndices
     .map((mIndex, idx) => {
       const attrs =
@@ -705,6 +659,17 @@ function buildMusicXmlMeasuresForArrangement(arrangement: EditableArrangement): 
           const dotXml = "<dot/>".repeat(dots);
           if (seg.kind === "rest") {
             return `<note><rest/><duration>${seg.durationTick}</duration><voice>1</voice><type>${type}</type>${dotXml}</note>`;
+          }
+          let dynamicDirXml = "";
+          const dyn = dynamicMarkingForVelocity(seg.velocity);
+          if (lastDynamic === null) {
+            if (dyn !== "mf") {
+              dynamicDirXml = `<direction placement="below"><direction-type><dynamics><${dyn}/></dynamics></direction-type><sound dynamics="${Math.round((seg.velocity ?? 0.68) * 127)}"/></direction>`;
+              lastDynamic = dyn;
+            }
+          } else if (dyn !== lastDynamic) {
+            dynamicDirXml = `<direction placement="below"><direction-type><dynamics><${dyn}/></dynamics></direction-type><sound dynamics="${Math.round((seg.velocity ?? 0.68) * 127)}"/></direction>`;
+            lastDynamic = dyn;
           }
           const w =
             seg.writtenPitch ??
@@ -728,7 +693,7 @@ function buildMusicXmlMeasuresForArrangement(arrangement: EditableArrangement): 
             seg.tieEnd || seg.tieStart
               ? `<notations>${seg.tieEnd ? '<tied type="stop"/>' : ""}${seg.tieStart ? '<tied type="start"/>' : ""}</notations>`
               : "";
-          return `<note><pitch><step>${w.step}</step>${alterXml}<octave>${w.octave}</octave></pitch><duration>${seg.durationTick}</duration>${tieXml}<voice>1</voice><type>${type}</type>${dotXml}${accXml}${notationsXml}</note>`;
+          return `${dynamicDirXml}<note><pitch><step>${w.step}</step>${alterXml}<octave>${w.octave}</octave></pitch><duration>${seg.durationTick}</duration>${tieXml}<voice>1</voice><type>${type}</type>${dotXml}${accXml}${notationsXml}</note>`;
         })
         .join("");
       return `<measure number="${mIndex + 1}">${attrs}${notesXml}</measure>`;
