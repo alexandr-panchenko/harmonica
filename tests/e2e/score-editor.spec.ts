@@ -454,6 +454,66 @@ test("multi-instrument score parts tie instruments to parts and play in sync", a
   expect(pageErrors).toEqual([]);
 });
 
+test("multi-note selection drag-transpose, phrase time-stretch, exact MIDI timing, and auto dynamic signs", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "desktop multi-selection & expression E2E");
+  const pageErrors: string[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+
+  await page.goto("tools/score-import/");
+  await expect(page.getByTestId("canvas-ir-board")).toBeVisible();
+
+  const readout = page.getByTestId("canvas-selected-readout");
+  const editPill = page.getByTestId("canvas-floating-edit-pill");
+  await expect(readout).toContainText("E4");
+
+  // 1. Select first 3 notes via Shift+ArrowRight (E4, E4, F4)
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.keyboard.press("Shift+ArrowRight");
+  await expect(readout).toContainText("(3 selected)");
+
+  // 2. Drag the selected group upward to transpose ALL 3 selected notes (+2 semitones: E4 -> F♯4)
+  const canvasBox = await page.getByTestId("canvas-ir-board").boundingBox();
+  expect(canvasBox).not.toBeNull();
+  const note1X = canvasBox!.x + 178;
+  const note1Y = canvasBox!.y + 224;
+  await page.mouse.move(note1X, note1Y);
+  await page.mouse.down();
+  await page.mouse.move(note1X, note1Y - 14, { steps: 6 });
+  await page.mouse.up();
+  await expect(readout).toContainText("F♯4");
+  await expect(readout).toContainText("(3 selected)");
+
+  // 3. Drag the violet phrase time-stretch handle right to double the whole selected phrase's duration (1/4 -> 1/2)
+  const stretchHandle = page.getByRole("button", { name: "Stretch selected phrase duration" });
+  await expect(stretchHandle).toHaveCount(1);
+  const stretchBox = await stretchHandle.boundingBox();
+  expect(stretchBox).not.toBeNull();
+  const sx = stretchBox!.x + stretchBox!.width / 2;
+  const sy = stretchBox!.y + stretchBox!.height / 2;
+  await page.mouse.move(sx, sy);
+  await page.mouse.down();
+  await page.mouse.move(sx + 120, sy, { steps: 6 });
+  await page.mouse.up();
+  await expect(editPill.getByRole("button", { name: "1/2", exact: true })).toHaveClass(/active/);
+
+  // 4. Open Volume/Dynamics & exact MIDI Gate/Start expression popover, set ff + 50% gate + +60t start offset
+  await page.getByTestId("canvas-expression-btn").click();
+  await expect(page.getByTestId("canvas-expression-popover")).toBeVisible();
+  await page.getByTestId("expr-dyn-ff").click();
+  await expect(page.getByTestId("canvas-expression-btn")).toContainText("ff");
+
+  await page.getByTestId("expr-gate-slider").fill("50");
+  await page.getByTestId("expr-start-slider").fill("60");
+  await expect(page.getByTestId("canvas-expression-popover")).toContainText("50%");
+  await expect(page.getByTestId("canvas-expression-popover")).toContainText("+60t");
+
+  await page.screenshot({ path: "/tmp/canvas-studio-expression-dynamics.png" });
+
+  expect(pageErrors).toEqual([]);
+});
+
 test("phone Canvas Studio keeps viewport overflow-free and floating edit pill usable", async ({
   page,
 }, testInfo) => {

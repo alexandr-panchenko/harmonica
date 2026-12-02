@@ -702,6 +702,63 @@ export function applyEditCommand(
       break;
     }
 
+    case "scale-selection-durations": {
+      const idSet =
+        command.eventIds.length > 0 ? new Set(command.eventIds) : new Set(events.map((e) => e.id));
+      const factor = Math.max(0.25, Math.min(4, command.scaleFactor));
+      const snapTable = [120, 240, 360, 480, 720, 960, 1440, 1920, 2880, 3840];
+      let count = 0;
+      for (const e of events) {
+        if (!idSet.has(e.id)) continue;
+        const raw = e.durationTick * factor;
+        let best = snapTable[0]!;
+        let bestDist = Math.abs(raw - best);
+        for (const candidate of snapTable) {
+          const d = Math.abs(raw - candidate);
+          if (d < bestDist) {
+            bestDist = d;
+            best = candidate;
+          }
+        }
+        e.durationTick = best;
+        count++;
+      }
+      selectedEventIds = [...idSet];
+      description = `Scaled ${count} event${count === 1 ? "" : "s"} duration by ${Math.round(factor * 100) / 100}×`;
+      break;
+    }
+
+    case "set-note-expression": {
+      const idSet =
+        command.eventIds.length > 0
+          ? new Set(command.eventIds)
+          : new Set(events.filter((e) => e.kind === "note").map((e) => e.id));
+      let count = 0;
+      for (const e of events) {
+        if (!idSet.has(e.id) || e.kind !== "note") continue;
+        if (command.velocity !== undefined) {
+          e.velocity = Math.max(0.05, Math.min(1, Math.round(command.velocity * 100) / 100));
+        }
+        if (command.midiStartOffsetTick !== undefined) {
+          const clamped = Math.max(-480, Math.min(480, Math.round(command.midiStartOffsetTick)));
+          if (clamped === 0) delete e.midiStartOffsetTick;
+          else e.midiStartOffsetTick = clamped;
+        }
+        if (command.midiGateRatio !== undefined) {
+          const clamped = Math.max(
+            0.15,
+            Math.min(1.15, Math.round(command.midiGateRatio * 100) / 100),
+          );
+          if (clamped === 1) delete e.midiGateRatio;
+          else e.midiGateRatio = clamped;
+        }
+        count++;
+      }
+      selectedEventIds = [...idSet];
+      description = `Updated expression on ${count} note${count === 1 ? "" : "s"}`;
+      break;
+    }
+
     case "crop-to-selection": {
       if (command.eventIds.length === 0) {
         throw new Error("Select one or more events to crop.");
