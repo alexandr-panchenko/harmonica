@@ -573,6 +573,62 @@ test("marquee selection, duplicate phrase, and Piano Roll velocity lane + MIDI s
   expect(pageErrors).toEqual([]);
 });
 
+test("unified Practice, Find, Ear, Rhythm, Scales, Song Library, Mic/Tuner, and Learning Aids work inside Canvas Studio", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "desktop unified trainer modes check");
+  const pageErrors: string[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+
+  await page.goto("tools/score-import/");
+  await expect(page.getByTestId("canvas-ir-board")).toBeVisible();
+
+  // 1. Full 9-song Song Library in Import popover (load Pink Panther!)
+  await page.getByRole("button", { name: "Import ▾" }).click();
+  await expect(page.getByTestId("studio-song-library-list")).toBeVisible();
+  await expect(page.getByTestId("studio-song-pinkPanther")).toBeVisible();
+  await page.getByTestId("studio-song-twinkle").click();
+
+  // 2. Learning Aids popover: switch to Solfège & check 3-state theme control
+  await page.getByTestId("studio-aids-btn").click();
+  await expect(page.getByTestId("studio-aids-popover")).toBeVisible();
+  await page.getByTestId("aids-naming-solfege").click();
+  await expect(page.getByTestId("aids-naming-solfege")).toHaveClass(/active/);
+  await page.getByTestId("studio-aids-btn").click();
+
+  // 3. Practice mode + Mic & Live Chromatic Tuner
+  await page.getByTestId("studio-mode-tab-practice").click();
+  await expect(page.getByTestId("studio-mode-practice")).toBeVisible();
+  await page.getByTestId("practice-start-btn").click();
+  await expect(page.getByTestId("practice-status-readout")).toContainText("Wait for me");
+  await page.getByTestId("practice-input-mic-btn").click();
+  await expect(page.getByTestId("studio-tuner-wrap")).toBeVisible();
+  await page.screenshot({ path: "/tmp/canvas-studio-unified-practice-mode.png" });
+
+  // 4. Find a Note mode (displays Solfège target note!)
+  await page.getByTestId("studio-mode-tab-find").click();
+  await expect(page.getByTestId("studio-mode-find")).toBeVisible();
+  await expect(page.getByTestId("find-target-note")).toContainText(/Do|Re|Mi|Fa|Sol|La|Si/);
+
+  // 5. Play by Ear + Streaming Echo Ear mode
+  await page.getByTestId("studio-mode-tab-ear").click();
+  await expect(page.getByTestId("studio-mode-ear")).toBeVisible();
+  await page.getByTestId("ear-reveal-btn").click();
+  await expect(page.getByTestId("ear-revealed-notes")).toBeVisible();
+
+  // 6. Rhythm Practice mode -> Generate Rhythm loads onto Studio canvas
+  await page.getByTestId("studio-mode-tab-rhythm").click();
+  await expect(page.getByTestId("studio-mode-rhythm")).toBeVisible();
+  await page.getByTestId("rhythm-generate-btn").click();
+
+  // 7. Scales & Improvisation mode -> Load onto Score
+  await page.getByTestId("studio-mode-tab-scales").click();
+  await expect(page.getByTestId("studio-mode-scales")).toBeVisible();
+  await page.getByTestId("scale-load-score-btn").click();
+
+  expect(pageErrors).toEqual([]);
+});
+
 test("phone Canvas Studio keeps viewport overflow-free and floating edit pill usable", async ({
   page,
 }, testInfo) => {

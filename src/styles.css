@@ -4183,3 +4183,211 @@ textarea {
     display: none;
   }
 }
+
+.studio-mode-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.studio-mode-switcher button {
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.studio-mode-switcher button:hover {
+  color: var(--text);
+}
+
+.studio-mode-switcher button.active {
+  background: var(--mode-accent);
+  color: #ffffff;
+}
+
+.studio-parts-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.studio-song-library-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  overflow-y: auto;
+  gap: 2px;
+}
+
+.studio-aids-popover {
+  min-width: 248px;
+}
+
+.studio-aids-choice-row {
+  display: flex;
+  gap: 4px;
+  padding: 4px 0;
+}
+
+.studio-aids-choice-row button {
+  flex: 1;
+  text-align: center;
+  font-size: 11.5px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+}
+
+.studio-aids-choice-row button.active {
+  background: var(--mode-accent);
+  border-color: var(--mode-accent);
+  color: #ffffff;
+}
+
+.studio-aids-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.studio-aids-theme-wrap {
+  padding: 4px 2px;
+}
+
+.studio-practice-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 14px;
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--border-subtle);
+  z-index: 24;
+}
+
+.practice-dock-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.practice-dock-label {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.practice-dock-row button,
+.practice-dock-row select {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.practice-dock-row button.primary,
+.practice-dock-row button.active {
+  background: var(--mode-accent);
+  border-color: var(--mode-accent);
+  color: #ffffff;
+}
+
+.studio-segmented {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+}
+
+.studio-segmented button {
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.practice-mic-controls,
+.practice-midi-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.practice-tuner-wrap {
+  max-width: 520px;
+}
+
+.practice-target-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--mode-accent);
+  font-size: 13px;
+}
+
+.practice-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.practice-status {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.practice-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.practice-error {
+  color: var(--error);
+  font-size: 12px;
+  font-weight: 600;
+}
