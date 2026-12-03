@@ -4,13 +4,15 @@ import { trainerUrl } from "../app/url";
 import { PlaybackEngine, type PlaybackVoiceFamily } from "../audio/PlaybackEngine";
 import { CanvasStudioBoard, type StudioScorePartView } from "../canvas-workbench/CanvasStudioBoard";
 import type { ScoreViewMode } from "../canvas-workbench/pianoRollCanvas";
+import { ThemeControl } from "../components/ThemeControl";
 import { applyTheme, THEME_STORAGE_KEY } from "../design/theme";
 import {
   PORTABLE_INSTRUMENTS,
   getPortableInstrumentProfile,
   type PortableInstrumentId,
 } from "../instruments/instrumentProfiles";
-import type { WrittenPitch } from "../music/melody";
+import { SONGS, parseAbc, type Melody, type WrittenPitch } from "../music/melody";
+import type { NamingSystem } from "../music/naming";
 import {
   EditorCommandHistory,
   createEditableArrangementFromCandidate,
@@ -40,6 +42,8 @@ import {
   serializeMultiPartToMusicXml,
 } from "../score-editor/serialization";
 import { importMidi, importScore, type Project } from "./core";
+import { melodyToStudioProject } from "./melodyToStudioProject";
+import { StudioPracticeDock, type StudioMode } from "./StudioPracticeDock";
 
 interface StarterMelodySpec {
   readonly id: string;
@@ -186,14 +190,47 @@ export function ScoreImportWorkbench() {
   const playModeRef = useRef<"all" | "selection">("all");
   const playbackPendingRef = useRef(false);
 
+  // Studio mode (Compose | Practice | Find | Ear | Rhythm | Scales) & persisted learning aids
+  const [studioMode, setStudioMode] = useState<StudioMode>("compose");
+  const [namingSystem, setNamingSystem] = useState<NamingSystem>(() =>
+    localStorage.getItem("harmonica-note-naming") === "solfege" ? "solfege" : "letters",
+  );
+  const [showHoleNumbers, setShowHoleNumbers] = useState<boolean>(
+    () => localStorage.getItem("harmonica-show-hole-numbers") !== "false",
+  );
+  const [showNoteNames, setShowNoteNames] = useState<boolean>(
+    () => localStorage.getItem("harmonica-show-note-names") !== "false",
+  );
+  const [showStaffLabels, setShowStaffLabels] = useState<boolean>(
+    () => localStorage.getItem("harmonica-staff-labels") === "true",
+  );
+  const [externalTouchNote, setExternalTouchNote] = useState<{
+    readonly midi: number;
+    readonly seq: number;
+  } | null>(null);
+  const touchSeqRef = useRef(0);
+
   // Clean popovers & drag-drop state
-  const [openMenu, setOpenMenu] = useState<"import" | "export" | null>(null);
+  const [openMenu, setOpenMenu] = useState<"import" | "export" | "aids" | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [isDark, setIsDark] = useState(
     () => typeof document !== "undefined" && document.documentElement.dataset.theme === "dark",
   );
+
+  useEffect(() => {
+    localStorage.setItem("harmonica-note-naming", namingSystem);
+  }, [namingSystem]);
+  useEffect(() => {
+    localStorage.setItem("harmonica-show-hole-numbers", String(showHoleNumbers));
+  }, [showHoleNumbers]);
+  useEffect(() => {
+    localStorage.setItem("harmonica-show-note-names", String(showNoteNames));
+  }, [showNoteNames]);
+  useEffect(() => {
+    localStorage.setItem("harmonica-staff-labels", String(showStaffLabels));
+  }, [showStaffLabels]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const playbackInstrumentIdRef = useRef<PortableInstrumentId>(playbackInstrumentId);
@@ -672,6 +709,35 @@ export function ScoreImportWorkbench() {
     window.setTimeout(() => player.noteOff(id), 260);
   }, []);
 
+  const handleLoadMelody = useCallback(
+    (melody: Melody) => {
+      const { project: nextProj } = melodyToStudioProject(melody);
+      loadEditableProject(nextProj);
+      setStatusMessage(`Loaded ${melody.title}`);
+    },
+    [loadEditableProject],
+  );
+
+  const handleMidiStepInsert = useCallback(
+    (midi: number) => {
+      if (!activePart) return;
+      const targetEventId = selection.selectedIds[0];
+      executeCommand(
+        {
+          type: "insert-event",
+          placement: "after",
+          targetEventId,
+          kind: "note",
+          midi,
+          writtenPitch: writtenPitchFromMidiAndPolicy(midi, "sharps"),
+          durationTick: CANONICAL_PPQ,
+        },
+        activePart.id,
+      );
+    },
+    [activePart, executeCommand, selection.selectedIds],
+  );
+
   const handleInputFromInstrument = useCallback(
     (
       instId: PortableInstrumentId,
@@ -680,6 +746,11 @@ export function ScoreImportWorkbench() {
       voiceFamily: PlaybackVoiceFamily,
     ) => {
       auditionNote(midi, voiceFamily);
+      if (studioMode !== "compose") {
+        touchSeqRef.current += 1;
+        setExternalTouchNote({ midi, seq: touchSeqRef.current });
+        return;
+      }
       const tiedPart = parts.find((p) => p.instrumentId === instId) ?? activePart;
       if (!tiedPart) return;
       if (tiedPart.id !== activePartId) {
@@ -702,7 +773,15 @@ export function ScoreImportWorkbench() {
         tiedPart.id,
       );
     },
-    [activePart, activePartId, auditionNote, executeCommand, parts, selection.selectedIds],
+    [
+      activePart,
+      activePartId,
+      auditionNote,
+      executeCommand,
+      parts,
+      selection.selectedIds,
+      studioMode,
+    ],
   );
 
   const [clipboardEvents, setClipboardEvents] = useState<ClipboardEventData[]>([]);
@@ -1082,22 +1161,24 @@ export function ScoreImportWorkbench() {
                 >
                   Open MIDI / MusicXML / WAV / JSON…
                 </button>
-                <div className="studio-popover-divider">Starter Melodies</div>
-                {STARTER_MELODIES.map((starter) => (
-                  <button
-                    key={starter.id}
-                    type="button"
-                    onClick={() => {
-                      setOpenMenu(null);
-                      void buildStarterProject(starter).then((proj) => {
-                        loadEditableProject(proj);
-                        setStatusMessage(`Loaded ${starter.label}`);
-                      });
-                    }}
-                  >
-                    ♫ {starter.label}
-                  </button>
-                ))}
+                <div className="studio-popover-divider">
+                  Song Library ({Object.keys(SONGS).length})
+                </div>
+                <div className="studio-song-library-list" data-testid="studio-song-library-list">
+                  {Object.entries(SONGS).map(([key, song]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      data-testid={`studio-song-${key}`}
+                      onClick={() => {
+                        setOpenMenu(null);
+                        handleLoadMelody(parseAbc(song.abc, key));
+                      }}
+                    >
+                      ♫ {song.title}
+                    </button>
+                  ))}
+                </div>
                 <p className="studio-popover-hint">
                   Tip: You can also drop any .mid, .musicxml, .mxl, or .wav file anywhere on the
                   canvas.
@@ -1332,6 +1413,84 @@ export function ScoreImportWorkbench() {
             )}
           </div>
 
+          <div className="studio-menu-wrap">
+            <button
+              type="button"
+              data-testid="studio-aids-btn"
+              className={openMenu === "aids" ? "active" : ""}
+              aria-expanded={openMenu === "aids"}
+              title="Note naming (Letters / Solfège), label toggles, and 3-state theme"
+              onClick={() => setOpenMenu((m) => (m === "aids" ? null : "aids"))}
+            >
+              Aids ▾
+            </button>
+            {openMenu === "aids" && (
+              <div
+                className="studio-popover studio-popover-right studio-aids-popover"
+                data-testid="studio-aids-popover"
+                role="menu"
+              >
+                <div className="studio-popover-divider">Note Naming</div>
+                <div
+                  className="studio-aids-choice-row"
+                  role="group"
+                  aria-label="Note naming system"
+                >
+                  <button
+                    type="button"
+                    data-testid="aids-naming-letters"
+                    className={namingSystem === "letters" ? "active" : ""}
+                    onClick={() => setNamingSystem("letters")}
+                  >
+                    Letters (C D E)
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="aids-naming-solfege"
+                    className={namingSystem === "solfege" ? "active" : ""}
+                    onClick={() => setNamingSystem("solfege")}
+                  >
+                    Solfège (Do Re Mi)
+                  </button>
+                </div>
+
+                <div className="studio-popover-divider">Labels</div>
+                <label className="studio-aids-check">
+                  <input
+                    type="checkbox"
+                    data-testid="aids-toggle-holes"
+                    checked={showHoleNumbers}
+                    onChange={(e) => setShowHoleNumbers(e.target.checked)}
+                  />
+                  Show Hole / Key Numbers
+                </label>
+                <label className="studio-aids-check">
+                  <input
+                    type="checkbox"
+                    data-testid="aids-toggle-notes"
+                    checked={showNoteNames}
+                    onChange={(e) => setShowNoteNames(e.target.checked)}
+                  />
+                  Show Instrument Note Names
+                </label>
+                <label className="studio-aids-check">
+                  <input
+                    type="checkbox"
+                    data-testid="aids-toggle-staff"
+                    checked={showStaffLabels}
+                    onChange={(e) => setShowStaffLabels(e.target.checked)}
+                  />
+                  Show Staff Labels
+                </label>
+
+                <div className="studio-popover-divider">Theme</div>
+                <div className="studio-aids-theme-wrap">
+                  <ThemeControl />
+                </div>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             data-testid="studio-layout-toggle-btn"
@@ -1363,7 +1522,7 @@ export function ScoreImportWorkbench() {
         </div>
       </header>
 
-      {/* Compact Multi-Instrument Score Parts Bar */}
+      {/* Compact Multi-Instrument Score Parts & Unified Mode Bar */}
       {parts.length > 0 && (
         <div
           className="studio-parts-bar"
@@ -1371,6 +1530,39 @@ export function ScoreImportWorkbench() {
           aria-label="Score parts and instrument bindings"
           data-testid="studio-parts-bar"
         >
+          <div
+            className="studio-mode-switcher"
+            role="tablist"
+            aria-label="Studio workspace mode"
+            data-testid="studio-mode-bar"
+          >
+            {(
+              [
+                ["compose", "Compose"],
+                ["practice", "Practice"],
+                ["find", "Find"],
+                ["ear", "Ear"],
+                ["rhythm", "Rhythm"],
+                ["scales", "Scales"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                data-testid={`studio-mode-tab-${id}`}
+                aria-selected={studioMode === id}
+                className={studioMode === id ? "active" : ""}
+                onClick={() => {
+                  stopPlayback();
+                  setStudioMode(id);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <span className="studio-parts-divider" aria-hidden="true" />
           <span className="studio-parts-bar-label">Parts</span>
           <div className="studio-parts-list">
             {parts.map((part) => {
@@ -1491,6 +1683,24 @@ export function ScoreImportWorkbench() {
             </button>
           </div>
         </div>
+      )}
+
+      {/* Unified Practice, Find, Ear, Rhythm, Scales & Live Mic/Tuner/WebMIDI Dock */}
+      {arrangement && (
+        <StudioPracticeDock
+          mode={studioMode}
+          arrangement={arrangement}
+          instrumentId={playbackInstrumentId}
+          voiceFamily={getPortableInstrumentProfile(playbackInstrumentId).family}
+          namingSystem={namingSystem}
+          isAudioPlaying={isPlaying}
+          externalTouchNote={externalTouchNote}
+          onAuditionNote={auditionNote}
+          onLoadMelody={handleLoadMelody}
+          onSelectEventId={(evId) => setSelection(selectSingleEvent(evId))}
+          onSetPracticePlayheadBeat={setPlayheadBeat}
+          onMidiStepInsert={handleMidiStepInsert}
+        />
       )}
 
       {/* Lightweight toast for import errors or status */}
