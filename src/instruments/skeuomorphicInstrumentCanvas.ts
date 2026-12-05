@@ -1,4 +1,5 @@
 import type { RecordingContext } from "canvas-ir";
+import { teachingNoteName, type NamingSystem } from "../music/naming";
 import { noteName } from "../music/pitch";
 import {
   getPrimaryInstrumentPlacement,
@@ -248,6 +249,10 @@ export interface DrawSkeuomorphicInstrumentOptions {
   readonly y: number;
   readonly targetMidi?: number;
   readonly detectedMidis: readonly number[];
+  readonly highlightMidis?: ReadonlySet<number>;
+  readonly showHoleNumbers?: boolean;
+  readonly showNoteNames?: boolean;
+  readonly namingSystem?: NamingSystem;
   readonly isPlaying: boolean;
   readonly isPlaybackVoice?: boolean;
   readonly canRemove?: boolean;
@@ -289,7 +294,7 @@ export function computeInstrumentPillControls(
   const soundBtn = {
     x: pillX + pillW - (canRemove ? 52 : 28),
     y: pillY + 2,
-    w: 24,
+    w: 22,
     h: pillH - 4,
   };
   const removeBtn = canRemove
@@ -321,6 +326,10 @@ export function drawSkeuomorphicInstrumentToCanvasIr(
     y,
     targetMidi,
     detectedMidis,
+    highlightMidis,
+    showHoleNumbers = true,
+    showNoteNames = true,
+    namingSystem = "letters",
     isPlaying,
     isPlaybackVoice = true,
     canRemove = false,
@@ -331,6 +340,9 @@ export function drawSkeuomorphicInstrumentToCanvasIr(
   const h = spec.height;
 
   const activeMidis = new Set<number>(detectedMidis);
+  if (highlightMidis) {
+    for (const m of highlightMidis) activeMidis.add(m);
+  }
   const primaryPlacement =
     targetMidi !== undefined ? getPrimaryInstrumentPlacement(profile, targetMidi) : null;
 
@@ -342,10 +354,17 @@ export function drawSkeuomorphicInstrumentToCanvasIr(
 
   // Subtle floating drag-handle / status pill right above the instrument
   const prefix = partLabel ? `${partLabel} · ${profile.shortName}` : profile.shortName;
+  const targetLabel =
+    targetMidi !== undefined
+      ? showNoteNames
+        ? teachingNoteName(targetMidi, namingSystem)
+        : ""
+      : "";
+  const placementLabel = primaryPlacement && showHoleNumbers ? ` · ${primaryPlacement.label}` : "";
   const statusText =
     targetMidi !== undefined
-      ? `${prefix} · ${isPlaying ? "Playing" : "Selected"} ${noteName(targetMidi)}${primaryPlacement ? ` · ${primaryPlacement.label}` : " · Out of range"}`
-      : `${prefix} · Press keys to input · Drag to move`;
+      ? `${prefix} · ${isPlaying ? "Playing" : "Selected"}${targetLabel ? ` ${targetLabel}` : ""}${primaryPlacement ? placementLabel : " · Out of range"}`
+      : `${prefix} · Press keys to play · Drag to move`;
 
   const ctrl = computeInstrumentPillControls(spec, x, y, statusText, canRemove);
 

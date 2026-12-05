@@ -1,6 +1,7 @@
 import abcjs from "abcjs";
 import { RecordingContext, RecordingPath2D, Scene } from "canvas-ir";
 import { adaptAbc, bindAbcRender, extendStaffLines } from "../notation/abc/AbcAdapter";
+import { teachingNoteName, type NamingSystem } from "../music/naming";
 import { noteName } from "../music/pitch";
 import {
   CANONICAL_PPQ,
@@ -702,6 +703,10 @@ export interface DrawEngravedVectorScoreOptions {
   readonly selectedEventIds: ReadonlySet<string>;
   readonly outOfRangeEventIds: ReadonlySet<string>;
   readonly playingEventId?: string;
+  readonly completedEventIds?: ReadonlySet<string>;
+  readonly wrongEventId?: string;
+  readonly showStaffLabels?: boolean;
+  readonly namingSystem?: NamingSystem;
   readonly dragPreview?: {
     readonly eventId: string;
     readonly deltaSteps: number;
@@ -741,6 +746,8 @@ export function drawEngravedEventGroupToCanvasIr(
   const scaleY = score.height / Math.max(1, score.viewBox.height);
 
   const isPlaying = opts.playingEventId === group.eventId;
+  const isWrong = opts.wrongEventId === group.eventId;
+  const isCompleted = Boolean(opts.completedEventIds?.has(group.eventId));
   const isSelected = opts.selectedEventIds.has(group.eventId);
   const isOutOfRange = opts.outOfRangeEventIds.has(group.eventId);
   const isDraggingThis = opts.dragPreview?.eventId === group.eventId;
@@ -752,20 +759,24 @@ export function drawEngravedEventGroupToCanvasIr(
   );
 
   const deleteCol = "#dc2626";
-  const glyphColor = isDeleteIntent
-    ? deleteCol
-    : isPlaying
-      ? opts.playingColor
-      : isSelected
-        ? opts.accentColor
-        : isOutOfRange
-          ? opts.warnColor
-          : opts.inkColor;
+  const completedCol = opts.dark ? "#4ade80" : "#15803d";
+  const glyphColor =
+    isDeleteIntent || isWrong
+      ? deleteCol
+      : isPlaying
+        ? opts.playingColor
+        : isCompleted
+          ? completedCol
+          : isSelected
+            ? opts.accentColor
+            : isOutOfRange
+              ? opts.warnColor
+              : opts.inkColor;
 
   const dragSteps = isDragging ? (opts.dragPreview?.deltaSteps ?? 0) : 0;
   const dragOffsetY = isDeleteIntent ? Math.max(-44, Math.min(44, -dragSteps * 5)) : -dragSteps * 5;
 
-  // Subtle selection / active playing halo aligned directly to the note's exact measured box
+  // Subtle selection / active playing / practice feedback halo aligned directly to the note's exact measured box
   const bx = opts.x + group.x - 4 + dragOffsetX;
   const by = opts.y + group.y - 4 + dragOffsetY;
   const bw = group.width + 8;
@@ -778,7 +789,7 @@ export function drawEngravedEventGroupToCanvasIr(
 
   rec.beginPath();
   rec.roundRect(bx, by, bw, bh, 6);
-  if (isDeleteIntent) {
+  if (isDeleteIntent || isWrong) {
     rec.fillStyle = "rgba(220, 38, 38, 0.2)";
     rec.fill();
     rec.strokeStyle = deleteCol;
@@ -790,6 +801,9 @@ export function drawEngravedEventGroupToCanvasIr(
     rec.strokeStyle = opts.playingColor;
     rec.lineWidth = 2;
     rec.stroke();
+  } else if (isCompleted) {
+    rec.fillStyle = opts.dark ? "rgba(74, 222, 128, 0.14)" : "rgba(21, 128, 61, 0.1)";
+    rec.fill();
   } else if (isSelected) {
     rec.fillStyle = opts.dark ? "rgba(142, 192, 255, 0.2)" : "rgba(27, 82, 147, 0.12)";
     rec.fill();
@@ -817,6 +831,19 @@ export function drawEngravedEventGroupToCanvasIr(
     replayVectorNode(rec, node, glyphColor);
   }
   rec.restore();
+
+  // Optional note name label above the staff notehead (Letters or Solfège)
+  if (opts.showStaffLabels && !isDragging && group.kind === "note" && group.midi !== undefined) {
+    rec.font = "600 9.5px Inter, ui-sans-serif, system-ui, sans-serif";
+    rec.fillStyle = isSelected || isPlaying ? glyphColor : opts.dark ? "#9ca3af" : "#6b7280";
+    rec.textAlign = "center";
+    rec.fillText(
+      teachingNoteName(group.midi, opts.namingSystem ?? "letters"),
+      opts.x + group.x + group.width / 2,
+      Math.min(opts.y + group.y - 4, opts.y + group.staffTop - 6),
+    );
+    rec.textAlign = "start";
+  }
 
   // Live drag pitch / horizontal swap / delete-off-staff readout
   if (isDragging) {

@@ -429,7 +429,7 @@ test("multi-instrument score parts tie instruments to parts and play in sync", a
 
   // Verify Side-by-Side layout toggle & collapsible Floating Edit Pill
   await page.getByTestId("studio-layout-toggle-btn").click();
-  await expect(page.getByTestId("studio-layout-toggle-btn")).toContainText("Stack");
+  await expect(page.getByTestId("studio-layout-toggle-btn")).toHaveClass(/active/);
   await page.getByTestId("canvas-edit-pill-toggle").click();
   await expect(page.getByTestId("canvas-floating-edit-pill")).toHaveClass(/collapsed/);
   await page.getByTestId("canvas-edit-pill-toggle").click();

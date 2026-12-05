@@ -5,7 +5,6 @@ import { PlaybackEngine, type PlaybackVoiceFamily } from "../audio/PlaybackEngin
 import { CanvasStudioBoard, type StudioScorePartView } from "../canvas-workbench/CanvasStudioBoard";
 import type { ScoreViewMode } from "../canvas-workbench/pianoRollCanvas";
 import { ThemeControl } from "../components/ThemeControl";
-import { applyTheme, THEME_STORAGE_KEY } from "../design/theme";
 import {
   PORTABLE_INSTRUMENTS,
   getPortableInstrumentProfile,
@@ -43,7 +42,11 @@ import {
 } from "../score-editor/serialization";
 import { importMidi, importScore, type Project } from "./core";
 import { melodyToStudioProject } from "./melodyToStudioProject";
-import { StudioPracticeDock, type StudioMode } from "./StudioPracticeDock";
+import {
+  StudioPracticeDock,
+  type StudioMode,
+  type StudioPracticeVisualState,
+} from "./StudioPracticeDock";
 
 interface StarterMelodySpec {
   readonly id: string;
@@ -208,6 +211,9 @@ export function ScoreImportWorkbench() {
     readonly midi: number;
     readonly seq: number;
   } | null>(null);
+  const [practiceVisualState, setPracticeVisualState] = useState<
+    StudioPracticeVisualState | undefined
+  >(undefined);
   const touchSeqRef = useRef(0);
 
   // Clean popovers & drag-drop state
@@ -1227,19 +1233,12 @@ export function ScoreImportWorkbench() {
           </button>
           <button
             type="button"
-            data-testid="studio-play-selection-btn"
-            disabled={!arrangement || selection.selectedIds.length === 0}
-            onClick={() => startPlayback("selection")}
-          >
-            ▶ Part
-          </button>
-          <button
-            type="button"
             aria-pressed={loopEnabled}
             className={loopEnabled ? "active" : ""}
+            title="Loop playback"
             onClick={() => setLoopEnabled((v) => !v)}
           >
-            ↻ Loop
+            ↻
           </button>
           {arrangement && (
             <label className="studio-bpm-field" aria-label="Tempo BPM">
@@ -1296,7 +1295,7 @@ export function ScoreImportWorkbench() {
           </div>
         </div>
 
-        {/* Right: Playback Voice Picker, Undo/Redo, Zoom, Export */}
+        {/* Right: Playback Voice Picker, Undo/Redo, Fit, Export, Aids */}
         <div className="studio-bar-group">
           <select
             aria-label="Active instrument"
@@ -1330,14 +1329,12 @@ export function ScoreImportWorkbench() {
             ↷
           </button>
 
-          <button type="button" title="Fit view" onClick={() => dispatchViewport("fit")}>
+          <button
+            type="button"
+            title="Reset view to fit canvas"
+            onClick={() => dispatchViewport("fit")}
+          >
             Fit
-          </button>
-          <button type="button" aria-label="Zoom out" onClick={() => dispatchViewport("zoom-out")}>
-            −
-          </button>
-          <button type="button" aria-label="Zoom in" onClick={() => dispatchViewport("zoom-in")}>
-            +
           </button>
 
           <div className="studio-menu-anchor">
@@ -1502,27 +1499,12 @@ export function ScoreImportWorkbench() {
             }
             onClick={() => setLayoutMode((m) => (m === "stack" ? "side" : "stack"))}
           >
-            {layoutMode === "side" ? "⊟ Stack" : "◫ Side"}
-          </button>
-
-          <button
-            type="button"
-            title={isDark ? "Switch to light theme" : "Switch to dark theme"}
-            aria-label={isDark ? "Switch to light theme" : "Switch to dark theme"}
-            onClick={() => {
-              const next = isDark ? "light" : "dark";
-              localStorage.setItem(THEME_STORAGE_KEY, next);
-              applyTheme(next);
-              document.documentElement.dataset.theme = next;
-              setIsDark(next === "dark");
-            }}
-          >
-            {isDark ? "☀" : "☾"}
+            {layoutMode === "side" ? "⊟" : "◫"}
           </button>
         </div>
       </header>
 
-      {/* Compact Multi-Instrument Score Parts & Unified Mode Bar */}
+      {/* Compact Unified Mode & Parts Bar */}
       {parts.length > 0 && (
         <div
           className="studio-parts-bar"
@@ -1562,126 +1544,130 @@ export function ScoreImportWorkbench() {
               </button>
             ))}
           </div>
-          <span className="studio-parts-divider" aria-hidden="true" />
-          <span className="studio-parts-bar-label">Parts</span>
-          <div className="studio-parts-list">
-            {parts.map((part) => {
-              const isSelected = part.id === (activePart?.id ?? activePartId);
-              const isEffectivelyMuted = anySolo ? !part.solo : part.muted;
-              const isEditingThis = editingPartId === part.id;
-              return (
-                <div
-                  key={part.id}
-                  className={`studio-part-chip ${isSelected ? "active" : ""} ${
-                    isEffectivelyMuted ? "muted" : ""
-                  }`}
-                  data-testid={`studio-part-chip-${part.id}`}
+          {studioMode === "compose" && (
+            <>
+              <span className="studio-parts-divider" aria-hidden="true" />
+              <span className="studio-parts-bar-label">Parts</span>
+              <div className="studio-parts-list">
+                {parts.map((part) => {
+                  const isSelected = part.id === (activePart?.id ?? activePartId);
+                  const isEffectivelyMuted = anySolo ? !part.solo : part.muted;
+                  const isEditingThis = editingPartId === part.id;
+                  return (
+                    <div
+                      key={part.id}
+                      className={`studio-part-chip ${isSelected ? "active" : ""} ${
+                        isEffectivelyMuted ? "muted" : ""
+                      }`}
+                      data-testid={`studio-part-chip-${part.id}`}
+                    >
+                      {isEditingThis ? (
+                        <input
+                          type="text"
+                          className="studio-part-rename-input"
+                          data-testid={`studio-part-rename-input-${part.id}`}
+                          aria-label={`Rename ${part.label}`}
+                          value={editingLabel}
+                          autoFocus
+                          maxLength={24}
+                          onChange={(e) => setEditingLabel(e.target.value)}
+                          onBlur={() => {
+                            handleRenamePart(part.id, editingLabel);
+                            setEditingPartId(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              handleRenamePart(part.id, editingLabel);
+                              setEditingPartId(null);
+                            } else if (e.key === "Escape") {
+                              setEditingPartId(null);
+                            }
+                          }}
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          className="studio-part-select-btn"
+                          data-testid={`studio-part-tab-${part.id}`}
+                          aria-pressed={isSelected}
+                          title="Click to select part · Double-click to rename"
+                          onClick={() => handleSelectPart(part.id)}
+                          onDoubleClick={() => {
+                            setEditingPartId(part.id);
+                            setEditingLabel(part.label);
+                          }}
+                        >
+                          <span
+                            className="studio-part-dot"
+                            style={{ backgroundColor: part.color }}
+                            aria-hidden="true"
+                          />
+                          <span className="studio-part-name">{part.label}</span>
+                        </button>
+                      )}
+                      <select
+                        aria-label={`${part.label} instrument`}
+                        data-testid={`studio-part-instrument-${part.id}`}
+                        className="studio-part-inst-select"
+                        value={part.instrumentId}
+                        onChange={(e) => handleBindInstrumentToPart(part.id, e.target.value)}
+                      >
+                        {PORTABLE_INSTRUMENTS.map((inst) => (
+                          <option key={inst.id} value={inst.id}>
+                            {inst.shortName}
+                          </option>
+                        ))}
+                      </select>
+                      {parts.length > 1 && (
+                        <button
+                          type="button"
+                          className={`studio-part-icon-btn studio-part-solo-btn ${part.solo ? "active" : ""}`}
+                          data-testid={`studio-part-solo-${part.id}`}
+                          aria-label={part.solo ? `Unsolo ${part.label}` : `Solo ${part.label}`}
+                          title={part.solo ? `Unsolo ${part.label}` : `Solo ${part.label}`}
+                          aria-pressed={Boolean(part.solo)}
+                          onClick={() => handleTogglePartSolo(part.id)}
+                        >
+                          S
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={`studio-part-icon-btn ${part.muted ? "muted" : ""}`}
+                        data-testid={`studio-part-mute-${part.id}`}
+                        aria-label={part.muted ? `Unmute ${part.label}` : `Mute ${part.label}`}
+                        title={part.muted ? `Unmute ${part.label}` : `Mute ${part.label}`}
+                        aria-pressed={part.muted}
+                        onClick={() => handleTogglePartMute(part.id)}
+                      >
+                        {part.muted ? "🔇" : "🔊"}
+                      </button>
+                      {parts.length > 1 && (
+                        <button
+                          type="button"
+                          className="studio-part-icon-btn studio-part-remove-btn"
+                          data-testid={`studio-part-remove-${part.id}`}
+                          aria-label={`Remove ${part.label}`}
+                          title={`Remove ${part.label}`}
+                          onClick={() => handleRemovePart(part.id)}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+                <button
+                  type="button"
+                  className="studio-add-part-btn"
+                  data-testid="studio-add-part-btn"
+                  onClick={() => void handleAddPart()}
                 >
-                  {isEditingThis ? (
-                    <input
-                      type="text"
-                      className="studio-part-rename-input"
-                      data-testid={`studio-part-rename-input-${part.id}`}
-                      aria-label={`Rename ${part.label}`}
-                      value={editingLabel}
-                      autoFocus
-                      maxLength={24}
-                      onChange={(e) => setEditingLabel(e.target.value)}
-                      onBlur={() => {
-                        handleRenamePart(part.id, editingLabel);
-                        setEditingPartId(null);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          handleRenamePart(part.id, editingLabel);
-                          setEditingPartId(null);
-                        } else if (e.key === "Escape") {
-                          setEditingPartId(null);
-                        }
-                      }}
-                    />
-                  ) : (
-                    <button
-                      type="button"
-                      className="studio-part-select-btn"
-                      data-testid={`studio-part-tab-${part.id}`}
-                      aria-pressed={isSelected}
-                      title="Click to select part · Double-click to rename"
-                      onClick={() => handleSelectPart(part.id)}
-                      onDoubleClick={() => {
-                        setEditingPartId(part.id);
-                        setEditingLabel(part.label);
-                      }}
-                    >
-                      <span
-                        className="studio-part-dot"
-                        style={{ backgroundColor: part.color }}
-                        aria-hidden="true"
-                      />
-                      <span className="studio-part-name">{part.label}</span>
-                    </button>
-                  )}
-                  <select
-                    aria-label={`${part.label} instrument`}
-                    data-testid={`studio-part-instrument-${part.id}`}
-                    className="studio-part-inst-select"
-                    value={part.instrumentId}
-                    onChange={(e) => handleBindInstrumentToPart(part.id, e.target.value)}
-                  >
-                    {PORTABLE_INSTRUMENTS.map((inst) => (
-                      <option key={inst.id} value={inst.id}>
-                        {inst.shortName}
-                      </option>
-                    ))}
-                  </select>
-                  {parts.length > 1 && (
-                    <button
-                      type="button"
-                      className={`studio-part-icon-btn studio-part-solo-btn ${part.solo ? "active" : ""}`}
-                      data-testid={`studio-part-solo-${part.id}`}
-                      aria-label={part.solo ? `Unsolo ${part.label}` : `Solo ${part.label}`}
-                      title={part.solo ? `Unsolo ${part.label}` : `Solo ${part.label}`}
-                      aria-pressed={Boolean(part.solo)}
-                      onClick={() => handleTogglePartSolo(part.id)}
-                    >
-                      S
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className={`studio-part-icon-btn ${part.muted ? "muted" : ""}`}
-                    data-testid={`studio-part-mute-${part.id}`}
-                    aria-label={part.muted ? `Unmute ${part.label}` : `Mute ${part.label}`}
-                    title={part.muted ? `Unmute ${part.label}` : `Mute ${part.label}`}
-                    aria-pressed={part.muted}
-                    onClick={() => handleTogglePartMute(part.id)}
-                  >
-                    {part.muted ? "🔇" : "🔊"}
-                  </button>
-                  {parts.length > 1 && (
-                    <button
-                      type="button"
-                      className="studio-part-icon-btn studio-part-remove-btn"
-                      data-testid={`studio-part-remove-${part.id}`}
-                      aria-label={`Remove ${part.label}`}
-                      title={`Remove ${part.label}`}
-                      onClick={() => handleRemovePart(part.id)}
-                    >
-                      ×
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-            <button
-              type="button"
-              className="studio-add-part-btn"
-              data-testid="studio-add-part-btn"
-              onClick={() => void handleAddPart()}
-            >
-              + Add Part
-            </button>
-          </div>
+                  + Add Part
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -1700,6 +1686,7 @@ export function ScoreImportWorkbench() {
           onSelectEventId={(evId) => setSelection(selectSingleEvent(evId))}
           onSetPracticePlayheadBeat={setPlayheadBeat}
           onMidiStepInsert={handleMidiStepInsert}
+          onPracticeVisualStateChange={setPracticeVisualState}
         />
       )}
 
@@ -1740,6 +1727,12 @@ export function ScoreImportWorkbench() {
             playheadBeat={playheadBeat}
             isPlaying={isPlaying}
             dark={isDark}
+            studioMode={studioMode}
+            namingSystem={namingSystem}
+            showHoleNumbers={showHoleNumbers}
+            showNoteNames={showNoteNames}
+            showStaffLabels={showStaffLabels}
+            practiceVisualState={practiceVisualState}
             onToggleInstrument={handleToggleInstrument}
             onSelectPlaybackInstrument={handleSelectPlaybackInstrument}
             onSelectPart={handleSelectPart}
