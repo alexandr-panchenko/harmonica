@@ -21,7 +21,9 @@ import {
   type SkeuomorphicHitZone,
 } from "../instruments/skeuomorphicInstrumentCanvas";
 import type { WrittenPitch } from "../music/melody";
+import { teachingNoteName, type NamingSystem } from "../music/naming";
 import { noteName } from "../music/pitch";
+import type { StudioMode, StudioPracticeVisualState } from "../score-import/StudioPracticeDock";
 import {
   formatWrittenPitch,
   midiFromWrittenPitch,
@@ -94,6 +96,12 @@ export interface CanvasStudioBoardProps {
   readonly playheadBeat: number | undefined;
   readonly isPlaying: boolean;
   readonly dark: boolean;
+  readonly studioMode?: StudioMode;
+  readonly namingSystem?: NamingSystem;
+  readonly showHoleNumbers?: boolean;
+  readonly showNoteNames?: boolean;
+  readonly showStaffLabels?: boolean;
+  readonly practiceVisualState?: StudioPracticeVisualState;
   readonly onToggleInstrument: (instrumentId: PortableInstrumentId) => void;
   readonly onSelectPlaybackInstrument: (instrumentId: PortableInstrumentId) => void;
   readonly onSelectPart: (partId: string, eventId?: string) => void;
@@ -215,6 +223,12 @@ export function CanvasStudioBoard({
   playheadBeat,
   isPlaying,
   dark,
+  studioMode = "compose",
+  namingSystem = "letters",
+  showHoleNumbers = true,
+  showNoteNames = true,
+  showStaffLabels = false,
+  practiceVisualState,
   onToggleInstrument,
   onSelectPlaybackInstrument,
   onSelectPart,
@@ -375,8 +389,9 @@ export function CanvasStudioBoard({
     };
   }, []);
 
+  const isComposeMode = studioMode === "compose";
   const scoreCardX = CARD_X + scoreOffset.x;
-  const scoreCardY = SCORE_CARD_Y + scoreOffset.y;
+  const scoreCardY = (isComposeMode ? SCORE_CARD_Y : NOTE_TRAY_Y) + scoreOffset.y;
   const isMultiPart = parts.length > 1;
 
   // Compile real abcjs SVG for every part directly into native CanvasIR vector commands,
@@ -1733,10 +1748,11 @@ export function CanvasStudioBoard({
     const trayX = CARD_X + trayOffset.x;
     const trayY = NOTE_TRAY_Y + trayOffset.y;
 
-    // 2. Visual Note Tray directly above the score (freely movable + drag any drawn note onto the score!)
+    // 2. Visual Note Tray directly above the score (Compose mode only — hidden in trainer modes for a clean view)
     board.drawGroup(
       "note-tray-chrome",
       (rec) => {
+        if (!isComposeMode) return;
         rec.beginPath();
         rec.roundRect(trayX, trayY, CARD_WIDTH, NOTE_TRAY_H, 12);
         rec.fillStyle = headerBg;
@@ -1759,26 +1775,67 @@ export function CanvasStudioBoard({
       { hit: false, snap: false, role: "presentation", label: "Visual Note Tray" },
     );
 
-    // 3. Score Card Chrome (non-hitting background + stacked staves OR piano roll grid)
+    const earHidden = Boolean(practiceVisualState?.earHidden);
+
+    // 3. Score Card Chrome (non-hitting background + stacked staves OR piano roll grid OR hidden Ear card)
     board.drawGroup(
       "card-score-chrome",
       (rec) => {
-        const headerTitle = isMultiPart
-          ? `⠿  ${parts[0]?.arrangement.title ?? arrangement.title} · ${parts.length} Parts · ${arrangement.meter.numerator}/${arrangement.meter.denominator} · ${arrangement.tempoQpm} BPM`
-          : `⠿  ${arrangement.title} · ${arrangement.meter.numerator}/${arrangement.meter.denominator} · ${arrangement.tempoQpm} BPM`;
+        const headerTitle = earHidden
+          ? `⠿  Play by Ear · Hidden Motif (${practiceVisualState?.earMatchedCount ?? 0}/${practiceVisualState?.earNoteCount ?? 0} matched)`
+          : isMultiPart
+            ? `⠿  ${parts[0]?.arrangement.title ?? arrangement.title} · ${parts.length} Parts · ${arrangement.meter.numerator}/${arrangement.meter.denominator} · ${arrangement.tempoQpm} BPM`
+            : `⠿  ${arrangement.title} · ${arrangement.meter.numerator}/${arrangement.meter.denominator} · ${arrangement.tempoQpm} BPM`;
         drawCardShell(rec, {
           x: scoreCardX,
           y: scoreCardY,
           w: CARD_WIDTH,
           h: scoreCardH,
           title: headerTitle,
-          subtitle: modeHint,
+          subtitle: earHidden
+            ? "Listen and echo back on your instrument — pitches stay hidden until Reveal"
+            : modeHint,
           cardBg,
           headerBg,
           borderCol,
           textCol,
           mutedCol,
         });
+
+        if (earHidden) {
+          const count = Math.max(1, practiceVisualState?.earNoteCount ?? 3);
+          const matched = practiceVisualState?.earMatchedCount ?? 0;
+          const gap = 56;
+          const totalW = (count - 1) * gap;
+          const startCx = scoreCardX + CARD_WIDTH / 2 - totalW / 2;
+          const cy = scoreCardY + TITLE_BAR_H + (scoreCardH - TITLE_BAR_H) / 2;
+          for (let i = 0; i < count; i++) {
+            const cx = startCx + i * gap;
+            const isDone = i < matched;
+            const isCurr = i === matched;
+            rec.beginPath();
+            rec.arc(cx, cy, 20, 0, Math.PI * 2);
+            rec.fillStyle = isDone
+              ? playingCol
+              : isCurr
+                ? dark
+                  ? "rgba(142, 192, 255, 0.2)"
+                  : "rgba(27, 82, 147, 0.12)"
+                : dark
+                  ? "#232724"
+                  : "#f3f1ea";
+            rec.fill();
+            rec.strokeStyle = isDone ? playingCol : isCurr ? accentCol : borderCol;
+            rec.lineWidth = isCurr ? 2.2 : 1.4;
+            rec.stroke();
+            rec.font = `700 15px ${FONT}`;
+            rec.fillStyle = isDone ? "#ffffff" : isCurr ? accentCol : mutedCol;
+            rec.textAlign = "center";
+            rec.fillText(isDone ? "✓" : "?", cx, cy + 5);
+            rec.textAlign = "start";
+          }
+          return;
+        }
 
         if (viewMode === "piano-roll") {
           drawPianoRollGridToCanvasIr(rec, pianoRollLayout, prTheme);
@@ -1969,16 +2026,6 @@ export function CanvasStudioBoard({
     const tokenY = trayY + (NOTE_TRAY_H - tokenH) / 2;
     const accY = trayY + (NOTE_TRAY_H - accBtnH) / 2;
 
-    nextDynamicIds.add("note-tray-handle");
-    board.drawGroup(
-      "note-tray-handle",
-      (rec) => {
-        rec.fillStyle = "rgba(0, 0, 0, 0.001)";
-        rec.fillRect(trayX, trayY, Math.max(100, accStartX - trayX - 8), NOTE_TRAY_H);
-      },
-      { role: "button", label: "Move Visual Note Tray on canvas", snap: false },
-    );
-
     nextDynamicIds.add("score-drag-handle");
     board.drawGroup(
       "score-drag-handle",
@@ -1989,72 +2036,84 @@ export function CanvasStudioBoard({
       { role: "button", label: "Move Score Card on canvas", snap: false },
     );
 
-    TRAY_ACCIDENTALS.forEach((acc, idx) => {
-      nextDynamicIds.add(acc.id);
-      const ax = accStartX + idx * (accBtnW + accGap);
-      const isSelectedAcc = trayAccidental === acc.value;
+    if (isComposeMode) {
+      nextDynamicIds.add("note-tray-handle");
       board.drawGroup(
-        acc.id,
+        "note-tray-handle",
         (rec) => {
-          rec.beginPath();
-          rec.roundRect(ax, accY, accBtnW, accBtnH, 8);
-          rec.fillStyle = isSelectedAcc
-            ? dark
-              ? "rgba(142, 192, 255, 0.24)"
-              : "rgba(27, 82, 147, 0.14)"
-            : dark
-              ? "#252926"
-              : "#ffffff";
-          rec.fill();
-          rec.strokeStyle = isSelectedAcc ? accentCol : borderCol;
-          rec.lineWidth = isSelectedAcc ? 1.6 : 1;
-          rec.stroke();
-
-          rec.font = `700 15px ${FONT}`;
-          rec.fillStyle = isSelectedAcc ? accentCol : textCol;
-          rec.textAlign = "center";
-          rec.fillText(acc.glyph, ax + accBtnW / 2, accY + 23);
-          rec.textAlign = "start";
+          rec.fillStyle = "rgba(0, 0, 0, 0.001)";
+          rec.fillRect(trayX, trayY, Math.max(100, accStartX - trayX - 8), NOTE_TRAY_H);
         },
-        {
-          role: "button",
-          label: `Set note tray accidental to ${acc.name}`,
-          snap: false,
-        },
+        { role: "button", label: "Move Visual Note Tray on canvas", snap: false },
       );
-    });
 
-    TRAY_NOTES.forEach((token, idx) => {
-      nextDynamicIds.add(token.id);
-      const tx = trayStartX + idx * (tokenW + tokenGap);
-      const isDraggingToken = paletteGhost?.tokenId === token.id;
-      board.drawGroup(
-        token.id,
-        (rec) => {
-          drawDraggableNoteTokenToCanvasIr(rec, {
-            x: tx,
-            y: tokenY,
-            width: tokenW,
-            height: tokenH,
-            ticks: token.ticks,
-            kind: token.kind,
-            label: token.label,
-            accidental: token.kind === "note" ? trayAccidental : undefined,
-            dark,
-            inkCol: textCol,
-            mutedCol,
-            borderCol,
-            accentCol,
-            active: isDraggingToken,
-          });
-        },
-        {
-          role: "button",
-          label: `Drag ${token.name} onto score`,
-          snap: false,
-        },
-      );
-    });
+      TRAY_ACCIDENTALS.forEach((acc, idx) => {
+        nextDynamicIds.add(acc.id);
+        const ax = accStartX + idx * (accBtnW + accGap);
+        const isSelectedAcc = trayAccidental === acc.value;
+        board.drawGroup(
+          acc.id,
+          (rec) => {
+            rec.beginPath();
+            rec.roundRect(ax, accY, accBtnW, accBtnH, 8);
+            rec.fillStyle = isSelectedAcc
+              ? dark
+                ? "rgba(142, 192, 255, 0.24)"
+                : "rgba(27, 82, 147, 0.14)"
+              : dark
+                ? "#252926"
+                : "#ffffff";
+            rec.fill();
+            rec.strokeStyle = isSelectedAcc ? accentCol : borderCol;
+            rec.lineWidth = isSelectedAcc ? 1.6 : 1;
+            rec.stroke();
+
+            rec.font = `700 15px ${FONT}`;
+            rec.fillStyle = isSelectedAcc ? accentCol : textCol;
+            rec.textAlign = "center";
+            rec.fillText(acc.glyph, ax + accBtnW / 2, accY + 23);
+            rec.textAlign = "start";
+          },
+          {
+            role: "button",
+            label: `Set note tray accidental to ${acc.name}`,
+            snap: false,
+          },
+        );
+      });
+
+      TRAY_NOTES.forEach((token, idx) => {
+        nextDynamicIds.add(token.id);
+        const tx = trayStartX + idx * (tokenW + tokenGap);
+        const isDraggingToken = paletteGhost?.tokenId === token.id;
+        board.drawGroup(
+          token.id,
+          (rec) => {
+            drawDraggableNoteTokenToCanvasIr(rec, {
+              x: tx,
+              y: tokenY,
+              width: tokenW,
+              height: tokenH,
+              ticks: token.ticks,
+              kind: token.kind,
+              label: token.label,
+              accidental: token.kind === "note" ? trayAccidental : undefined,
+              dark,
+              inkCol: textCol,
+              mutedCol,
+              borderCol,
+              accentCol,
+              active: isDraggingToken,
+            });
+          },
+          {
+            role: "button",
+            label: `Drag ${token.name} onto score`,
+            snap: false,
+          },
+        );
+      });
+    }
 
     // 4. Interactive Score Content — Piano Roll OR Engraved Staff (with optional MIDI Overlay)
     if (viewMode === "piano-roll") {
@@ -2321,107 +2380,113 @@ export function CanvasStudioBoard({
       const seenActiveNoteIds = new Set<string>();
       const seenResizeIds = new Set<string>();
 
-      for (const lane of activePartLanes) {
-        const laneEng = lane.engraved;
-        if (!laneEng) continue;
-        const scoreOpts = {
-          x: lane.staffX,
-          y: lane.staffY,
-          inkColor: activePartMuted ? mutedCol : textCol,
-          accentColor: isMultiPart ? lane.part.color : accentCol,
-          playingColor: playingCol,
-          warnColor: warnCol,
-          dark,
-          selectedEventIds: selectedSet,
-          outOfRangeEventIds,
-          playingEventId: !activePartMuted ? playingEvent?.id : undefined,
-          dragPreview,
-        };
+      if (!earHidden) {
+        for (const lane of activePartLanes) {
+          const laneEng = lane.engraved;
+          if (!laneEng) continue;
+          const scoreOpts = {
+            x: lane.staffX,
+            y: lane.staffY,
+            inkColor: activePartMuted ? mutedCol : textCol,
+            accentColor: isMultiPart ? lane.part.color : accentCol,
+            playingColor: playingCol,
+            warnColor: warnCol,
+            dark,
+            selectedEventIds: selectedSet,
+            outOfRangeEventIds,
+            playingEventId: !activePartMuted ? playingEvent?.id : undefined,
+            completedEventIds: practiceVisualState?.completedEventIds,
+            wrongEventId: practiceVisualState?.wrongEventId,
+            showStaffLabels,
+            namingSystem,
+            dragPreview,
+          };
 
-        for (const group of laneEng.eventGroups) {
-          const isContinuation = seenActiveNoteIds.has(group.eventId);
-          seenActiveNoteIds.add(group.eventId);
-          const gid = isContinuation
-            ? `canvas-note:${group.eventId}@s${lane.systemIndex}`
-            : `canvas-note:${group.eventId}`;
-          nextDynamicIds.add(gid);
-          board.drawGroup(
-            gid,
-            (rec) => {
-              drawEngravedEventGroupToCanvasIr(rec, laneEng, group, scoreOpts);
-            },
-            {
-              role: "button",
-              label:
-                group.kind === "note" && group.midi !== undefined
-                  ? `Note ${noteName(group.midi)}`
-                  : "Rest",
-              eventId: group.eventId,
-              pitchMidi: group.midi ?? null,
-              snap: false,
-            },
-          );
-
-          // Horizontal duration-span bar + right-edge resize anchor aligned to the note's true musical space on the staff
-          const isSelectedNote = selectedSet.has(group.eventId);
-          const isResizingThis = staffResize?.eventId === group.eventId;
-          if ((isSelectedNote || isResizingThis) && !seenResizeIds.has(group.eventId)) {
-            const span = computeEngravedEventDurationSpan(
-              laneEng,
-              group.eventId,
-              lane.staffX,
-              lane.staffY,
+          for (const group of laneEng.eventGroups) {
+            const isContinuation = seenActiveNoteIds.has(group.eventId);
+            seenActiveNoteIds.add(group.eventId);
+            const gid = isContinuation
+              ? `canvas-note:${group.eventId}@s${lane.systemIndex}`
+              : `canvas-note:${group.eventId}`;
+            nextDynamicIds.add(gid);
+            board.drawGroup(
+              gid,
+              (rec) => {
+                drawEngravedEventGroupToCanvasIr(rec, laneEng, group, scoreOpts);
+              },
+              {
+                role: "button",
+                label:
+                  group.kind === "note" && group.midi !== undefined
+                    ? `Note ${noteName(group.midi)}`
+                    : "Rest",
+                eventId: group.eventId,
+                pitchMidi: group.midi ?? null,
+                snap: false,
+              },
             );
-            if (span) {
-              seenResizeIds.add(group.eventId);
-              const rid = `canvas-note-resize:${group.eventId}`;
-              nextDynamicIds.add(rid);
-              const handleW = 10;
-              const handleH = 18;
-              const hx = span.endX - handleW / 2;
-              const hy = span.y + span.height - handleH + 2;
-              board.drawGroup(
-                rid,
-                (rec) => {
-                  // Subtle translucent horizontal duration-span bracket showing the exact space this note takes
-                  rec.beginPath();
-                  rec.roundRect(span.startX, span.y + span.height - 6, span.width, 6, 3);
-                  rec.fillStyle = dark ? "rgba(142, 192, 255, 0.22)" : "rgba(27, 82, 147, 0.14)";
-                  rec.fill();
 
-                  // Crisp right-edge duration anchor pill at span.endX
-                  rec.beginPath();
-                  rec.roundRect(hx, hy, handleW, handleH, 4);
-                  rec.fillStyle = accentCol;
-                  rec.fill();
-                  rec.strokeStyle = "#ffffff";
-                  rec.lineWidth = 1.3;
-                  rec.stroke();
-
-                  // Subtle vertical grip lines inside anchor
-                  rec.beginPath();
-                  rec.moveTo(hx + 3.6, hy + 4.5);
-                  rec.lineTo(hx + 3.6, hy + handleH - 4.5);
-                  rec.moveTo(hx + 6.4, hy + 4.5);
-                  rec.lineTo(hx + 6.4, hy + handleH - 4.5);
-                  rec.strokeStyle = "#ffffff";
-                  rec.lineWidth = 1.1;
-                  rec.stroke();
-                },
-                {
-                  role: "button",
-                  label: `Resize ${group.kind === "note" && group.midi !== undefined ? noteName(group.midi) : "Rest"} duration`,
-                  eventId: group.eventId,
-                  snap: false,
-                },
+            // Horizontal duration-span bar + right-edge resize anchor aligned to the note's true musical space on the staff
+            const isSelectedNote = selectedSet.has(group.eventId);
+            const isResizingThis = staffResize?.eventId === group.eventId;
+            if ((isSelectedNote || isResizingThis) && !seenResizeIds.has(group.eventId)) {
+              const span = computeEngravedEventDurationSpan(
+                laneEng,
+                group.eventId,
+                lane.staffX,
+                lane.staffY,
               );
+              if (span) {
+                seenResizeIds.add(group.eventId);
+                const rid = `canvas-note-resize:${group.eventId}`;
+                nextDynamicIds.add(rid);
+                const handleW = 10;
+                const handleH = 18;
+                const hx = span.endX - handleW / 2;
+                const hy = span.y + span.height - handleH + 2;
+                board.drawGroup(
+                  rid,
+                  (rec) => {
+                    // Subtle translucent horizontal duration-span bracket showing the exact space this note takes
+                    rec.beginPath();
+                    rec.roundRect(span.startX, span.y + span.height - 6, span.width, 6, 3);
+                    rec.fillStyle = dark ? "rgba(142, 192, 255, 0.22)" : "rgba(27, 82, 147, 0.14)";
+                    rec.fill();
+
+                    // Crisp right-edge duration anchor pill at span.endX
+                    rec.beginPath();
+                    rec.roundRect(hx, hy, handleW, handleH, 4);
+                    rec.fillStyle = accentCol;
+                    rec.fill();
+                    rec.strokeStyle = "#ffffff";
+                    rec.lineWidth = 1.3;
+                    rec.stroke();
+
+                    // Subtle vertical grip lines inside anchor
+                    rec.beginPath();
+                    rec.moveTo(hx + 3.6, hy + 4.5);
+                    rec.lineTo(hx + 3.6, hy + handleH - 4.5);
+                    rec.moveTo(hx + 6.4, hy + 4.5);
+                    rec.lineTo(hx + 6.4, hy + handleH - 4.5);
+                    rec.strokeStyle = "#ffffff";
+                    rec.lineWidth = 1.1;
+                    rec.stroke();
+                  },
+                  {
+                    role: "button",
+                    label: `Resize ${group.kind === "note" && group.midi !== undefined ? noteName(group.midi) : "Rest"} duration`,
+                    eventId: group.eventId,
+                    snap: false,
+                  },
+                );
+              }
             }
           }
         }
       }
 
-      // Multi-note phrase time-stretch handle on the Staff (drag left/right to make the whole phrase longer or shorter!)
-      if (selectedEventIds.length > 1) {
+      // Multi-note phrase time-stretch handle on the Staff (Compose mode only)
+      if (isComposeMode && !earHidden && selectedEventIds.length > 1) {
         const orderedSel = arrangement.events.filter((ev) => selectedSet.has(ev.id));
         const lastSelEv = orderedSel[orderedSel.length - 1];
         if (lastSelEv) {
@@ -2818,8 +2883,12 @@ export function CanvasStudioBoard({
               image: skeuoImage,
               x: drawX,
               y: drawY,
-              targetMidi: instTargetMidi,
+              targetMidi: practiceVisualState?.targetMidi ?? instTargetMidi,
               detectedMidis: detectedForThisInstrument,
+              highlightMidis: practiceVisualState?.highlightMidis,
+              showHoleNumbers,
+              showNoteNames,
+              namingSystem,
               isPlaying,
               isPlaybackVoice,
               canRemove: canRemoveAny,
@@ -2972,6 +3041,12 @@ export function CanvasStudioBoard({
     pianoRollDrag,
     pianoRollResize,
     paletteGhost,
+    isComposeMode,
+    namingSystem,
+    showHoleNumbers,
+    showNoteNames,
+    showStaffLabels,
+    practiceVisualState,
     dark,
   ]);
 
@@ -3174,8 +3249,8 @@ export function CanvasStudioBoard({
         })}
       </aside>
 
-      {/* Contextual Floating Edit Pill (bottom-center) — collapsible so it never blocks lower systems */}
-      {selectedEvent && (
+      {/* Contextual Floating Edit Pill (Compose mode only — hidden in trainer modes so the canvas stays clean) */}
+      {isComposeMode && selectedEvent && (
         <div
           className={`canvas-floating-edit-pill ${editPillCollapsed ? "collapsed" : ""}`}
           role="toolbar"
@@ -3196,7 +3271,9 @@ export function CanvasStudioBoard({
           <span className="edit-pill-readout" data-testid="canvas-selected-readout">
             <strong>
               {selectedEvent.kind === "note"
-                ? formatWrittenPitch(selectedEvent.writtenPitch, selectedEvent.midi)
+                ? namingSystem === "solfege" && selectedEvent.midi !== undefined
+                  ? teachingNoteName(selectedEvent.midi, "solfege")
+                  : formatWrittenPitch(selectedEvent.writtenPitch, selectedEvent.midi)
                 : "Rest"}
             </strong>
             {selectedEventIds.length > 1 ? ` (${selectedEventIds.length} selected)` : ""}
@@ -3423,7 +3500,8 @@ export function CanvasStudioBoard({
         </div>
       )}
 
-      {selectedEvent &&
+      {isComposeMode &&
+        selectedEvent &&
         showExpressionPanel &&
         !editPillCollapsed &&
         selectedEvent.kind === "note" && (

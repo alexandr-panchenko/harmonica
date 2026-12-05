@@ -55,6 +55,16 @@ export type StudioMode = "compose" | "practice" | "find" | "ear" | "rhythm" | "s
 export type StudioInputSource = "touch" | "mic" | "midi";
 type EarMode = "relative" | "absolute";
 
+export interface StudioPracticeVisualState {
+  readonly completedEventIds: ReadonlySet<string>;
+  readonly wrongEventId?: string;
+  readonly highlightMidis: ReadonlySet<number>;
+  readonly targetMidi?: number;
+  readonly earHidden: boolean;
+  readonly earNoteCount: number;
+  readonly earMatchedCount: number;
+}
+
 export interface StudioPracticeDockProps {
   readonly mode: StudioMode;
   readonly arrangement: EditableArrangement;
@@ -68,6 +78,7 @@ export interface StudioPracticeDockProps {
   readonly onSelectEventId: (eventId: string) => void;
   readonly onSetPracticePlayheadBeat: (beat: number | undefined) => void;
   readonly onMidiStepInsert: (midi: number) => void;
+  readonly onPracticeVisualStateChange?: (state: StudioPracticeVisualState) => void;
 }
 
 const ROOT_NAMES = ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"] as const;
@@ -115,6 +126,7 @@ export function StudioPracticeDock({
   onSelectEventId,
   onSetPracticePlayheadBeat,
   onMidiStepInsert,
+  onPracticeVisualStateChange,
 }: StudioPracticeDockProps) {
   // Shared live input state (Touch | Microphone | WebMIDI)
   const [inputSource, setInputSource] = useState<StudioInputSource>("touch");
@@ -144,6 +156,8 @@ export function StudioPracticeDock({
   const [practiceStatus, setPracticeStatus] = useState("Ready — press Start or play a note");
   const [practiceStepIdx, setPracticeStepIdx] = useState(0);
   const [practiceHoldPct, setPracticeHoldPct] = useState(0);
+  const [practiceCompletedIds, setPracticeCompletedIds] = useState<string[]>([]);
+  const [practiceWrongId, setPracticeWrongId] = useState<string | undefined>(undefined);
   const [takeSummary, setTakeSummary] = useState<string>("");
 
   const stepEngineRef = useRef<StepPracticeEngine | null>(null);
@@ -357,6 +371,8 @@ export function StudioPracticeDock({
           signalRef.current = { sounding: false, articulation: articulationRef.current };
           setPracticeStepIdx(nextState.activeEventIndex);
           setPracticeHoldPct(0);
+          setPracticeCompletedIds([...nextState.completedEventIds]);
+          setPracticeWrongId(nextState.feedback === "wrong" ? activeEv?.id : undefined);
           const nextEv = melodyEvents[nextState.activeEventIndex];
           if (nextEv) onSelectEventId(nextEv.id);
           if (nextState.feedback === "complete") {
@@ -487,6 +503,8 @@ export function StudioPracticeDock({
     transportRef.current = new PracticeTransport(melodyEvents, arrangement.tempoQpm);
     setPracticeStepIdx(0);
     setPracticeHoldPct(0);
+    setPracticeCompletedIds([]);
+    setPracticeWrongId(undefined);
     setPracticeRunning(true);
 
     const first = melodyEvents[0];
@@ -628,6 +646,40 @@ export function StudioPracticeDock({
   const activeConstraint =
     IMPROVISATION_CONSTRAINT_CARDS[constraintIdx % IMPROVISATION_CONSTRAINT_CARDS.length];
   const activePrompt = CALL_AND_RESPONSE_PROMPTS[promptIdx % CALL_AND_RESPONSE_PROMPTS.length];
+
+  // Push live visual feedback (green completed notes, red wrong note, Find target glow, Scale glow, hidden Ear card) up to the Canvas
+  useEffect(() => {
+    if (!onPracticeVisualStateChange) return;
+    const highlightMidis = new Set<number>();
+    let targetMidi: number | undefined;
+    if (mode === "find") {
+      targetMidi = currentFindMidi;
+      highlightMidis.add(currentFindMidi);
+    } else if (mode === "scales") {
+      for (const m of activeScaleMidis) highlightMidis.add(m);
+    }
+    onPracticeVisualStateChange({
+      completedEventIds: new Set(
+        mode === "practice" || mode === "rhythm" ? practiceCompletedIds : [],
+      ),
+      wrongEventId: mode === "practice" || mode === "rhythm" ? practiceWrongId : undefined,
+      highlightMidis,
+      targetMidi,
+      earHidden: mode === "ear" && !earRevealed,
+      earNoteCount: earTargets.length,
+      earMatchedCount: earFound.length,
+    });
+  }, [
+    activeScaleMidis,
+    currentFindMidi,
+    earFound.length,
+    earRevealed,
+    earTargets.length,
+    mode,
+    onPracticeVisualStateChange,
+    practiceCompletedIds,
+    practiceWrongId,
+  ]);
 
   // In Compose mode, only show compact bar if Mic or WebMIDI is actively chosen
   if (mode === "compose" && inputSource === "touch") {
