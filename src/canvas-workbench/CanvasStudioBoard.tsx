@@ -6,7 +6,6 @@ import type { PlaybackVoiceFamily } from "../audio/PlaybackEngine";
 import { useWebMidi } from "../audio/useWebMidi";
 import { drawPortableInstrumentToCanvasIr } from "../instruments/instrumentCanvasRenderer";
 import {
-  PORTABLE_INSTRUMENTS,
   getPortableInstrumentProfile,
   getPrimaryInstrumentPlacement,
   type PortableInstrumentId,
@@ -23,7 +22,11 @@ import {
 import type { WrittenPitch } from "../music/melody";
 import { teachingNoteName, type NamingSystem } from "../music/naming";
 import { noteName } from "../music/pitch";
-import type { StudioMode, StudioPracticeVisualState } from "../score-import/StudioPracticeDock";
+import type {
+  StudioMode,
+  StudioPracticeController,
+  StudioPracticeVisualState,
+} from "../score-import/useStudioPracticeController";
 import {
   formatWrittenPitch,
   midiFromWrittenPitch,
@@ -34,7 +37,6 @@ import {
   DURATION_PRESETS,
   VELOCITY_FOR_DYNAMIC,
   dynamicMarkingForVelocity,
-  type DynamicMarking,
   type EditCommand,
   type EditableArrangement,
   type EditableEvent,
@@ -73,6 +75,26 @@ import {
   type ScoreViewMode,
   type StaffInsertSlot,
 } from "./pianoRollCanvas";
+import {
+  DYNAMIC_ORDER,
+  INST_RACK_W,
+  METRONOME_H,
+  METRONOME_W,
+  SCORE_PARTS_ROW_H,
+  SCORE_TOOLBAR_H,
+  computeInlineNoteStripButtons,
+  computeInstrumentRackLayout,
+  computeScoreTopBarButtons,
+  drawExportSurfaceChromeAndButtons,
+  drawInstrumentRackChrome,
+  drawMetronomeSurfaceChrome,
+  drawSongbookSurfaceChromeAndButtons,
+  drawSurfacePillButton,
+  drawTrainerSurfaceChromeAndButtons,
+  metronomeWeightYToBpm,
+  type SurfaceButtonDef,
+  type SurfaceTheme,
+} from "./studioSurfacesCanvas";
 
 export interface StudioScorePartView {
   readonly id: string;
@@ -102,6 +124,26 @@ export interface CanvasStudioBoardProps {
   readonly showNoteNames?: boolean;
   readonly showStaffLabels?: boolean;
   readonly practiceVisualState?: StudioPracticeVisualState;
+  readonly practiceController?: StudioPracticeController;
+  readonly canUndo?: boolean;
+  readonly canRedo?: boolean;
+  readonly loopEnabled?: boolean;
+  readonly onTogglePlay?: () => void;
+  readonly onToggleLoop?: () => void;
+  readonly onUndo?: () => void;
+  readonly onRedo?: () => void;
+  readonly onChangeStudioMode?: (mode: StudioMode) => void;
+  readonly onChangeViewMode?: (mode: ScoreViewMode) => void;
+  readonly onToggleNaming?: () => void;
+  readonly onToggleStaffLabels?: () => void;
+  readonly onToggleTheme?: () => void;
+  readonly onAddPart?: () => void;
+  readonly onTogglePartMute?: (partId: string) => void;
+  readonly onTogglePartSolo?: (partId: string) => void;
+  readonly onRemovePart?: (partId: string) => void;
+  readonly onOpenFilePicker?: () => void;
+  readonly onLoadSongKey?: (songKey: string) => void;
+  readonly onExportFormat?: (fmt: "mid" | "xml" | "abc" | "json" | "trainer") => void;
   readonly onToggleInstrument: (instrumentId: PortableInstrumentId) => void;
   readonly onSelectPlaybackInstrument: (instrumentId: PortableInstrumentId) => void;
   readonly onSelectPart: (partId: string, eventId?: string) => void;
@@ -129,9 +171,7 @@ export interface CanvasStudioBoardProps {
 const FONT = "Inter, ui-sans-serif, system-ui, -apple-system, sans-serif";
 const CARD_WIDTH = 920;
 const CARD_X = 60;
-const NOTE_TRAY_Y = 12;
 const NOTE_TRAY_H = 56;
-const SCORE_CARD_Y = NOTE_TRAY_Y + NOTE_TRAY_H + 10;
 const TITLE_BAR_H = 34;
 const PIANO_ROLL_CONTENT_H = 250;
 const INST_CARD_H = 204;
@@ -229,6 +269,25 @@ export function CanvasStudioBoard({
   showNoteNames = true,
   showStaffLabels = false,
   practiceVisualState,
+  practiceController,
+  canUndo = false,
+  canRedo = false,
+  loopEnabled = false,
+  onTogglePlay,
+  onToggleLoop,
+  onUndo,
+  onRedo,
+  onChangeStudioMode,
+  onChangeViewMode,
+  onToggleNaming,
+  onToggleStaffLabels,
+  onToggleTheme,
+  onAddPart,
+  onTogglePartMute,
+  onRemovePart,
+  onOpenFilePicker,
+  onLoadSongKey,
+  onExportFormat,
   onToggleInstrument,
   onSelectPlaybackInstrument,
   onSelectPart,
@@ -240,8 +299,11 @@ export function CanvasStudioBoard({
   onAuditionNote,
 }: CanvasStudioBoardProps) {
   const [trayAccidental, setTrayAccidental] = useState<"flat" | "natural" | "sharp">("natural");
-  const [editPillCollapsed, setEditPillCollapsed] = useState(false);
-  const [showExpressionPanel, setShowExpressionPanel] = useState(false);
+  const [metronomeOffset, setMetronomeOffset] = useState({ x: 0, y: 0 });
+  const [rackOffset, setRackOffset] = useState({ x: 0, y: 0 });
+  const [trainerOffset, setTrainerOffset] = useState({ x: 0, y: 0 });
+  const [openSurfaceCard, setOpenSurfaceCard] = useState<"songs" | "export" | null>(null);
+  const surfaceButtonsRef = useRef<SurfaceButtonDef[]>([]);
   const [marqueeBox, setMarqueeBox] = useState<{
     surface: "staff" | "piano-roll";
     startX: number;
@@ -305,7 +367,6 @@ export function CanvasStudioBoard({
   const mountedDynamicIdsRef = useRef<Set<string>>(new Set());
   const shiftKeyHeldRef = useRef(false);
   const altKeyHeldRef = useRef(false);
-  const exprSliderDraggingRef = useRef(false);
   const syncingBoardSelectionRef = useRef(false);
 
   useEffect(() => {
@@ -391,7 +452,7 @@ export function CanvasStudioBoard({
 
   const isComposeMode = studioMode === "compose";
   const scoreCardX = CARD_X + scoreOffset.x;
-  const scoreCardY = (isComposeMode ? SCORE_CARD_Y : NOTE_TRAY_Y) + scoreOffset.y;
+  const scoreCardY = 152 + scoreOffset.y;
   const isMultiPart = parts.length > 1;
 
   // Compile real abcjs SVG for every part directly into native CanvasIR vector commands,
@@ -575,6 +636,9 @@ export function CanvasStudioBoard({
     trayOffset,
     scoreOffset,
     instOffsets,
+    metronomeOffset,
+    rackOffset,
+    trainerOffset,
     onSelectPart,
     onSelectEvent,
     onSelectEvents,
@@ -599,6 +663,9 @@ export function CanvasStudioBoard({
     trayOffset,
     scoreOffset,
     instOffsets,
+    metronomeOffset,
+    rackOffset,
+    trainerOffset,
     onSelectPart,
     onSelectEvent,
     onSelectEvents,
@@ -1607,6 +1674,73 @@ export function CanvasStudioBoard({
             };
           }
 
+          // 9b. Drag the physical Metronome brass weight up/down to dial BPM (40..220)
+          if (reversedPath.includes("metronome-weight")) {
+            const metY = 12 + callbacksRef.current.metronomeOffset.y;
+            let lastBpm = callbacksRef.current.arrangement.tempoQpm;
+            return {
+              drag: (world) => {
+                const nextBpm = metronomeWeightYToBpm(world.y, metY);
+                if (nextBpm !== lastBpm) {
+                  lastBpm = nextBpm;
+                  callbacksRef.current.onExecuteCommand({
+                    type: "set-metadata",
+                    tempoQpm: nextBpm,
+                  });
+                }
+              },
+              end: () => {},
+            };
+          }
+
+          // 9c. Freely move the Physical Metronome Surface on the canvas
+          if (reversedPath.includes("metronome-drag-handle")) {
+            const startX = e.point.x;
+            const startY = e.point.y;
+            const base = { ...callbacksRef.current.metronomeOffset };
+            return {
+              drag: (world) => {
+                setMetronomeOffset({
+                  x: Math.round(base.x + (world.x - startX)),
+                  y: Math.round(base.y + (world.y - startY)),
+                });
+              },
+              end: () => {},
+            };
+          }
+
+          // 9d. Freely move the Instrument Rack Surface on the canvas
+          if (reversedPath.includes("inst-rack-drag-handle")) {
+            const startX = e.point.x;
+            const startY = e.point.y;
+            const base = { ...callbacksRef.current.rackOffset };
+            return {
+              drag: (world) => {
+                setRackOffset({
+                  x: Math.round(base.x + (world.x - startX)),
+                  y: Math.round(base.y + (world.y - startY)),
+                });
+              },
+              end: () => {},
+            };
+          }
+
+          // 9e. Freely move the Trainer & Tuner Surface on the canvas
+          if (reversedPath.includes("trainer-drag-handle")) {
+            const startX = e.point.x;
+            const startY = e.point.y;
+            const base = { ...callbacksRef.current.trainerOffset };
+            return {
+              drag: (world) => {
+                setTrainerOffset({
+                  x: Math.round(base.x + (world.x - startX)),
+                  y: Math.round(base.y + (world.y - startY)),
+                });
+              },
+              end: () => {},
+            };
+          }
+
           // 10. Staff marquee (rubber-band) drag selection inside empty Score Card body
           if (
             callbacksRef.current.viewMode !== "piano-roll" &&
@@ -1685,6 +1819,9 @@ export function CanvasStudioBoard({
       if (detail.action === "fit") {
         setTrayOffset({ x: 0, y: 0 });
         setScoreOffset({ x: 0, y: 0 });
+        setMetronomeOffset({ x: 0, y: 0 });
+        setRackOffset({ x: 0, y: 0 });
+        setTrainerOffset({ x: 0, y: 0 });
         setInstOffsets({});
         board.viewport.set({ zoom: 1, x: 24, y: 8 });
       } else if (detail.action === "zoom-in") {
@@ -1697,11 +1834,11 @@ export function CanvasStudioBoard({
     return () => window.removeEventListener("canvas-studio-viewport", onCanvasAction);
   }, [board]);
 
-  // Draw the unified 2-card Canvas Studio (Staff / Piano Roll / Overlay + Live Animated Instrument)
+  // Draw the unified zero-overlay Canvas Studio (Surfaces + Staff/Roll + Live Animated Instruments)
   useEffect(() => {
     if (!board) return;
 
-    const instCardY = SCORE_CARD_Y + scoreCardH + CARD_GAP;
+    const instCardY = scoreCardY + scoreCardH + (isComposeMode && selectedEvent ? 52 : CARD_GAP);
 
     const cardBg = dark ? "#202321" : "#ffffff";
     const headerBg = dark ? "#272b28" : "#f7f5f0";
@@ -1746,7 +1883,7 @@ export function CanvasStudioBoard({
           : "Drag notes up/down (pitch), left/right (swap), or off staff (delete)";
 
     const trayX = CARD_X + trayOffset.x;
-    const trayY = NOTE_TRAY_Y + trayOffset.y;
+    const trayY = 90 + trayOffset.y;
 
     // 2. Visual Note Tray directly above the score (Compose mode only — hidden in trainer modes for a clean view)
     board.drawGroup(
@@ -2983,6 +3120,351 @@ export function CanvasStudioBoard({
       }
     });
 
+    // 7. Zero-Overlay CanvasIR Studio Surfaces (Top Bar, Parts Row, Inline Note Strip, Metronome, Instrument Rack, Trainer/Tuner, Songbook/Export)
+    const surfTheme: SurfaceTheme = {
+      dark,
+      cardBg,
+      headerBg,
+      borderCol,
+      textCol,
+      mutedCol,
+      accentCol,
+      playingCol,
+    };
+    const allSurfaceButtons: SurfaceButtonDef[] = [];
+    const mountSurfaceButtons = (btns: readonly SurfaceButtonDef[]) => {
+      for (const btn of btns) {
+        allSurfaceButtons.push(btn);
+        nextDynamicIds.add(btn.id);
+        board.drawGroup(
+          btn.id,
+          (rec) => {
+            drawSurfacePillButton(rec, btn, surfTheme);
+          },
+          {
+            role: "button",
+            label: btn.ariaLabel ?? btn.label,
+            snap: false,
+          },
+        );
+      }
+    };
+
+    // 7a. Score Top Bar Surface (y = 12, aligned with Score Card)
+    const topBarX = CARD_X;
+    const topBarY = 12;
+    nextDynamicIds.add("surface-topbar-bg");
+    board.drawGroup(
+      "surface-topbar-bg",
+      (rec) => {
+        rec.beginPath();
+        rec.roundRect(topBarX, topBarY, CARD_WIDTH, SCORE_TOOLBAR_H, 10);
+        rec.fillStyle = cardBg;
+        rec.fill();
+        rec.strokeStyle = borderCol;
+        rec.lineWidth = 1.1;
+        rec.stroke();
+      },
+      { hit: false, role: "presentation", label: "Studio top bar", snap: false },
+    );
+    mountSurfaceButtons(
+      computeScoreTopBarButtons({
+        x: topBarX,
+        y: topBarY,
+        w: CARD_WIDTH,
+        studioMode,
+        viewMode,
+        canUndo,
+        canRedo,
+        namingSystem,
+        showStaffLabels,
+        openSurfaceCard,
+        dark,
+      }),
+    );
+
+    // 7b. Parts Row Surface (Compose mode only, y = 54)
+    if (isComposeMode) {
+      const partsY = 54;
+      nextDynamicIds.add("surface-parts-bg");
+      board.drawGroup(
+        "surface-parts-bg",
+        (rec) => {
+          rec.beginPath();
+          rec.roundRect(CARD_X, partsY, CARD_WIDTH, SCORE_PARTS_ROW_H, 9);
+          rec.fillStyle = headerBg;
+          rec.fill();
+          rec.strokeStyle = borderCol;
+          rec.lineWidth = 1;
+          rec.stroke();
+          rec.font = `700 10.5px ${FONT}`;
+          rec.fillStyle = mutedCol;
+          rec.fillText("PARTS", CARD_X + 12, partsY + 20);
+        },
+        { hit: false, role: "presentation", label: "Score parts bar", snap: false },
+      );
+
+      const partBtns: SurfaceButtonDef[] = [];
+      let px = CARD_X + 60;
+      for (const p of parts) {
+        const isAct = p.id === activePartId;
+        const instShort = getPortableInstrumentProfile(p.instrumentId).shortName;
+        const label = `${p.label} · ${instShort}`;
+        const pw = Math.max(108, Math.min(180, label.length * 6.5 + 26));
+        partBtns.push({
+          id: `surface-part:${p.id}`,
+          x: px,
+          y: partsY + 4,
+          w: pw,
+          h: 24,
+          label,
+          ariaLabel: `Select ${p.label}`,
+          active: isAct,
+          dotColor: p.color,
+        });
+        px += pw + 3;
+        partBtns.push({
+          id: `surface-part-mute:${p.id}`,
+          x: px,
+          y: partsY + 4,
+          w: 24,
+          h: 24,
+          label: p.muted ? "🔇" : "🔊",
+          ariaLabel: p.muted ? `Unmute ${p.label}` : `Mute ${p.label}`,
+          active: p.muted,
+        });
+        px += 27;
+        if (parts.length > 1) {
+          partBtns.push({
+            id: `surface-part-remove:${p.id}`,
+            x: px,
+            y: partsY + 4,
+            w: 22,
+            h: 24,
+            label: "×",
+            ariaLabel: `Remove ${p.label}`,
+          });
+          px += 26;
+        }
+      }
+      partBtns.push({
+        id: "surface-add-part",
+        x: px + 4,
+        y: partsY + 4,
+        w: 76,
+        h: 24,
+        label: "+ Add Part",
+        ariaLabel: "Add new instrument part",
+      });
+      mountSurfaceButtons(partBtns);
+    }
+
+    // 7c. Trainer & Analog Needle Tuner Surface (shown when in Practice/Find/Ear/Rhythm/Scales mode)
+    if (!isComposeMode && practiceController) {
+      const trX = CARD_X + trainerOffset.x;
+      const trY = 54 + trainerOffset.y;
+      let trBtns: SurfaceButtonDef[] = [];
+      nextDynamicIds.add("surface-trainer-bg");
+      board.drawGroup(
+        "surface-trainer-bg",
+        (rec) => {
+          trBtns = drawTrainerSurfaceChromeAndButtons(rec, {
+            x: trX,
+            y: trY,
+            w: CARD_WIDTH,
+            mode: studioMode,
+            state: practiceController.state,
+            theme: surfTheme,
+          });
+        },
+        { hit: false, role: "presentation", label: "Practice and tuner surface", snap: false },
+      );
+      nextDynamicIds.add("trainer-drag-handle");
+      board.drawGroup(
+        "trainer-drag-handle",
+        (rec) => {
+          rec.fillStyle = "rgba(0, 0, 0, 0.001)";
+          rec.fillRect(trX, trY, 180, 22);
+        },
+        { role: "button", label: "Move Practice and Tuner surface", snap: false },
+      );
+      mountSurfaceButtons(trBtns);
+    }
+
+    // 7d. Inline Note Action Strip attached directly to the Score Surface bottom edge (Compose mode only, NOT a viewport overlay!)
+    if (isComposeMode && selectedEvent) {
+      const stripY = scoreCardY + scoreCardH + 6;
+      const readoutLabel =
+        selectedEvent.kind === "note"
+          ? namingSystem === "solfege" && selectedEvent.midi !== undefined
+            ? teachingNoteName(selectedEvent.midi, "solfege")
+            : formatWrittenPitch(selectedEvent.writtenPitch, selectedEvent.midi)
+          : "Rest";
+      const readoutSub =
+        selectedEventIds.length > 1
+          ? `(${selectedEventIds.length} sel)`
+          : selectedPlacement && selectedEvent.kind === "note"
+            ? selectedPlacement.label
+            : "";
+
+      nextDynamicIds.add("surface-inline-strip-bg");
+      board.drawGroup(
+        "surface-inline-strip-bg",
+        (rec) => {
+          rec.beginPath();
+          rec.roundRect(scoreCardX, stripY, CARD_WIDTH, 34, 9);
+          rec.fillStyle = cardBg;
+          rec.fill();
+          rec.strokeStyle = borderCol;
+          rec.lineWidth = 1.1;
+          rec.stroke();
+
+          rec.font = `700 12px ${FONT}`;
+          rec.fillStyle = textCol;
+          rec.fillText(readoutLabel, scoreCardX + 12, stripY + 21);
+          if (readoutSub) {
+            rec.font = `500 10.5px ${FONT}`;
+            rec.fillStyle = mutedCol;
+            rec.fillText(readoutSub, scoreCardX + 54, stripY + 21);
+          }
+        },
+        { hit: false, role: "presentation", label: `Selected ${readoutLabel}`, snap: false },
+      );
+      mountSurfaceButtons(
+        computeInlineNoteStripButtons({
+          x: scoreCardX,
+          y: stripY,
+          w: CARD_WIDTH,
+          selectedEvent,
+          selectedCount: selectedEventIds.length,
+          canTie: Boolean(
+            selectedEvent.kind === "note" &&
+            (() => {
+              const idx = arrangement.events.findIndex((e) => e.id === selectedEvent.id);
+              const nxt = arrangement.events[idx + 1];
+              return nxt && nxt.kind === "note" && nxt.midi === selectedEvent.midi;
+            })(),
+          ),
+          canMerge: selectedEventIds.length >= 2,
+        }),
+      );
+    }
+
+    // 7e. Physical Metronome & Transport Surface (freely movable on right of desk)
+    const metX = CARD_X + CARD_WIDTH + 20 + metronomeOffset.x;
+    const metY = 12 + metronomeOffset.y;
+    let metResult: ReturnType<typeof drawMetronomeSurfaceChrome> | null = null;
+    nextDynamicIds.add("surface-metronome-bg");
+    board.drawGroup(
+      "surface-metronome-bg",
+      (rec) => {
+        metResult = drawMetronomeSurfaceChrome(rec, {
+          x: metX,
+          y: metY,
+          bpm: arrangement.tempoQpm,
+          isPlaying,
+          playheadBeat,
+          theme: surfTheme,
+        });
+      },
+      { hit: false, role: "presentation", label: "Physical Metronome", snap: false },
+    );
+    nextDynamicIds.add("metronome-drag-handle");
+    board.drawGroup(
+      "metronome-drag-handle",
+      (rec) => {
+        rec.fillStyle = "rgba(0, 0, 0, 0.001)";
+        rec.fillRect(metX, metY, METRONOME_W, 26);
+      },
+      { role: "button", label: "Move Metronome on canvas", snap: false },
+    );
+    if (metResult) {
+      const m = metResult as ReturnType<typeof drawMetronomeSurfaceChrome>;
+      nextDynamicIds.add("metronome-weight");
+      board.drawGroup(
+        "metronome-weight",
+        (rec) => {
+          rec.fillStyle = "rgba(0, 0, 0, 0.001)";
+          rec.fillRect(
+            m.weightRect.x - 10,
+            m.weightRect.y - 8,
+            m.weightRect.w + 20,
+            m.weightRect.h + 16,
+          );
+        },
+        { role: "slider", label: `Metronome tempo ${arrangement.tempoQpm} BPM`, snap: false },
+      );
+      mountSurfaceButtons([
+        m.playBtn,
+        { ...m.loopBtn, active: loopEnabled },
+        m.minusBtn,
+        m.plusBtn,
+      ]);
+    }
+
+    // 7f. Movable Instrument Rack Surface (replaces right-hand HTML dock)
+    const rackX = CARD_X + CARD_WIDTH + 20 + rackOffset.x;
+    const rackY = 12 + METRONOME_H + 12 + rackOffset.y;
+    const rackLayout = computeInstrumentRackLayout(
+      rackX,
+      rackY,
+      activeInstrumentIds,
+      playbackInstrumentId,
+    );
+    nextDynamicIds.add("surface-inst-rack-bg");
+    board.drawGroup(
+      "surface-inst-rack-bg",
+      (rec) => {
+        drawInstrumentRackChrome(rec, rackX, rackY, rackLayout.height, surfTheme);
+      },
+      { hit: false, role: "presentation", label: "Instrument Rack", snap: false },
+    );
+    nextDynamicIds.add("inst-rack-drag-handle");
+    board.drawGroup(
+      "inst-rack-drag-handle",
+      (rec) => {
+        rec.fillStyle = "rgba(0, 0, 0, 0.001)";
+        rec.fillRect(rackX, rackY, INST_RACK_W, 26);
+      },
+      { role: "button", label: "Move Instrument Rack on canvas", snap: false },
+    );
+    const rackBtns: SurfaceButtonDef[] = [];
+    for (const item of rackLayout.items) {
+      rackBtns.push(item.btn);
+      if (item.isActive) rackBtns.push(item.voiceBtn);
+    }
+    mountSurfaceButtons(rackBtns);
+
+    // 7g. Canvas-native Songbook or Export Card (drawn last so it sits on top)
+    if (openSurfaceCard === "songs") {
+      const sbX = CARD_X + CARD_WIDTH - 260;
+      const sbY = 56;
+      let sbBtns: SurfaceButtonDef[] = [];
+      nextDynamicIds.add("surface-songbook-bg");
+      board.drawGroup(
+        "surface-songbook-bg",
+        (rec) => {
+          sbBtns = drawSongbookSurfaceChromeAndButtons(rec, sbX, sbY, surfTheme);
+        },
+        { hit: false, role: "presentation", label: "Songbook surface", snap: false },
+      );
+      mountSurfaceButtons(sbBtns);
+    } else if (openSurfaceCard === "export") {
+      const exX = CARD_X + CARD_WIDTH - 236;
+      const exY = 56;
+      let exBtns: SurfaceButtonDef[] = [];
+      nextDynamicIds.add("surface-export-bg");
+      board.drawGroup(
+        "surface-export-bg",
+        (rec) => {
+          exBtns = drawExportSurfaceChromeAndButtons(rec, exX, exY, parts.length, surfTheme);
+        },
+        { hit: false, role: "presentation", label: "Export surface", snap: false },
+      );
+      mountSurfaceButtons(exBtns);
+    }
+
+    surfaceButtonsRef.current = allSurfaceButtons;
     instHitZonesRef.current = allHitZones;
     instPillActionsRef.current = allPillActions;
 
@@ -3047,18 +3529,18 @@ export function CanvasStudioBoard({
     showNoteNames,
     showStaffLabels,
     practiceVisualState,
+    practiceController?.state,
+    metronomeOffset,
+    rackOffset,
+    trainerOffset,
+    openSurfaceCard,
+    canUndo,
+    canRedo,
+    loopEnabled,
+    activeInstrumentIds,
+    selectedPlacement,
     dark,
   ]);
-
-  const canTie = useMemo(() => {
-    if (!selectedEvent || selectedEvent.kind !== "note") return false;
-    const idx = arrangement.events.findIndex((e) => e.id === selectedEvent.id);
-    const next = arrangement.events[idx + 1];
-    return Boolean(next && next.kind === "note" && next.midi === selectedEvent.midi);
-  }, [arrangement.events, selectedEvent]);
-
-  const canMerge = selectedEventIds.length >= 2;
-  const canSplit = Boolean(selectedEvent && selectedEvent.durationTick >= 240);
 
   const applyAccidentalToSelected = (targetAccidental: "flat" | "natural" | "sharp") => {
     if (!selectedEvent || selectedEvent.kind !== "note") return;
@@ -3083,22 +3565,241 @@ export function CanvasStudioBoard({
     onAuditionNote(nextMidi);
   };
 
-  const selectedAccidental =
-    selectedEvent?.kind === "note"
-      ? (selectedEvent.writtenPitch?.accidental ?? "natural")
-      : "natural";
+  const handleSurfaceButtonClick = (btnId: string) => {
+    if (btnId === "card-close") {
+      setOpenSurfaceCard(null);
+      return;
+    }
+    if (btnId === "surface-songs") {
+      setOpenSurfaceCard((prev) => (prev === "songs" ? null : "songs"));
+      return;
+    }
+    if (btnId === "surface-export") {
+      setOpenSurfaceCard((prev) => (prev === "export" ? null : "export"));
+      return;
+    }
+    if (btnId === "songbook-open-file") {
+      setOpenSurfaceCard(null);
+      onOpenFilePicker?.();
+      return;
+    }
+    if (btnId.startsWith("songbook-load:")) {
+      setOpenSurfaceCard(null);
+      onLoadSongKey?.(btnId.slice("songbook-load:".length));
+      return;
+    }
+    if (btnId === "export-mid") {
+      setOpenSurfaceCard(null);
+      onExportFormat?.("mid");
+      return;
+    }
+    if (btnId === "export-xml") {
+      setOpenSurfaceCard(null);
+      onExportFormat?.("xml");
+      return;
+    }
+    if (btnId === "export-abc") {
+      setOpenSurfaceCard(null);
+      onExportFormat?.("abc");
+      return;
+    }
+    if (btnId === "export-json") {
+      setOpenSurfaceCard(null);
+      onExportFormat?.("json");
+      return;
+    }
+    if (btnId === "export-trainer") {
+      setOpenSurfaceCard(null);
+      onExportFormat?.("trainer");
+      return;
+    }
+
+    if (openSurfaceCard) setOpenSurfaceCard(null);
+
+    if (btnId.startsWith("surface-mode:")) {
+      onChangeStudioMode?.(btnId.slice("surface-mode:".length) as StudioMode);
+      return;
+    }
+    if (btnId.startsWith("surface-view:")) {
+      onChangeViewMode?.(btnId.slice("surface-view:".length) as ScoreViewMode);
+      return;
+    }
+    if (btnId === "surface-undo") {
+      onUndo?.();
+      return;
+    }
+    if (btnId === "surface-redo") {
+      onRedo?.();
+      return;
+    }
+    if (btnId === "surface-naming") {
+      onToggleNaming?.();
+      return;
+    }
+    if (btnId === "surface-staff-labels") {
+      onToggleStaffLabels?.();
+      return;
+    }
+    if (btnId === "surface-theme") {
+      onToggleTheme?.();
+      return;
+    }
+    if (btnId === "surface-fit") {
+      setTrayOffset({ x: 0, y: 0 });
+      setScoreOffset({ x: 0, y: 0 });
+      setMetronomeOffset({ x: 0, y: 0 });
+      setRackOffset({ x: 0, y: 0 });
+      setTrainerOffset({ x: 0, y: 0 });
+      setInstOffsets({});
+      board?.viewport.set({ zoom: 1, x: 24, y: 8 });
+      return;
+    }
+
+    if (btnId.startsWith("surface-part:")) {
+      onSelectPart(btnId.slice("surface-part:".length));
+      return;
+    }
+    if (btnId.startsWith("surface-part-mute:")) {
+      onTogglePartMute?.(btnId.slice("surface-part-mute:".length));
+      return;
+    }
+    if (btnId.startsWith("surface-part-remove:")) {
+      onRemovePart?.(btnId.slice("surface-part-remove:".length));
+      return;
+    }
+    if (btnId === "surface-add-part") {
+      onAddPart?.();
+      return;
+    }
+
+    if (btnId === "metronome-play") {
+      onTogglePlay?.();
+      return;
+    }
+    if (btnId === "metronome-loop") {
+      onToggleLoop?.();
+      return;
+    }
+    if (btnId === "metronome-bpm-minus") {
+      onExecuteCommand({
+        type: "set-metadata",
+        tempoQpm: Math.max(40, arrangement.tempoQpm - 4),
+      });
+      return;
+    }
+    if (btnId === "metronome-bpm-plus") {
+      onExecuteCommand({
+        type: "set-metadata",
+        tempoQpm: Math.min(220, arrangement.tempoQpm + 4),
+      });
+      return;
+    }
+
+    if (btnId.startsWith("rack-inst:")) {
+      onToggleInstrument(btnId.slice("rack-inst:".length));
+      return;
+    }
+    if (btnId.startsWith("rack-voice:")) {
+      onSelectPlaybackInstrument(btnId.slice("rack-voice:".length));
+      return;
+    }
+
+    if (btnId.startsWith("inline-") && selectedEvent) {
+      if (btnId === "inline-pitch-up" && selectedEvent.kind === "note") {
+        onExecuteCommand({
+          type: "move-pitch-diatonically",
+          eventId: selectedEvent.id,
+          deltaSteps: 1,
+        });
+      } else if (btnId === "inline-pitch-down" && selectedEvent.kind === "note") {
+        onExecuteCommand({
+          type: "move-pitch-diatonically",
+          eventId: selectedEvent.id,
+          deltaSteps: -1,
+        });
+      } else if (btnId === "inline-acc-flat") {
+        applyAccidentalToSelected("flat");
+      } else if (btnId === "inline-acc-natural") {
+        applyAccidentalToSelected("natural");
+      } else if (btnId === "inline-acc-sharp") {
+        applyAccidentalToSelected("sharp");
+      } else if (btnId.startsWith("inline-dur:")) {
+        const ticks = Number(btnId.slice("inline-dur:".length));
+        if (ticks > 0) {
+          onExecuteCommand({
+            type: "set-duration",
+            eventId: selectedEvent.id,
+            durationTick: ticks,
+          });
+        }
+      } else if (btnId === "inline-tie") {
+        onExecuteCommand({ type: "toggle-tie", eventId: selectedEvent.id });
+      } else if (btnId === "inline-rest") {
+        onExecuteCommand({
+          type: "convert-note-rest",
+          eventId: selectedEvent.id,
+          targetKind: selectedEvent.kind === "note" ? "rest" : "note",
+        });
+      } else if (btnId === "inline-split") {
+        onExecuteCommand({ type: "split-event", eventId: selectedEvent.id });
+      } else if (btnId === "inline-merge" && selectedEventIds.length >= 2) {
+        onExecuteCommand({ type: "merge-events", eventIds: [...selectedEventIds] });
+      } else if (btnId === "inline-dup") {
+        onDuplicateSelection?.();
+      } else if (btnId === "inline-dyn-cycle" && selectedEvent.kind === "note") {
+        const curDyn = dynamicMarkingForVelocity(selectedEvent.velocity);
+        const curIdx = DYNAMIC_ORDER.indexOf(curDyn);
+        const nextDyn = DYNAMIC_ORDER[(curIdx + 1) % DYNAMIC_ORDER.length]!;
+        onExecuteCommand({
+          type: "set-note-expression",
+          eventIds: [...selectedEventIds],
+          velocity: VELOCITY_FOR_DYNAMIC[nextDyn],
+        });
+      } else if (btnId === "inline-delete") {
+        onExecuteCommand({
+          type: "delete-event",
+          eventId: selectedEvent.id,
+          policy: "close-gap",
+        });
+      }
+      return;
+    }
+
+    if (btnId.startsWith("tr-") && practiceController) {
+      const a = practiceController.actions;
+      if (btnId === "tr-in:touch") a.setInputSource("touch");
+      else if (btnId === "tr-in:mic") a.toggleMic();
+      else if (btnId === "tr-in:midi") a.setInputSource("midi");
+      else if (btnId === "tr-mic-sens") a.cycleMicSensitivity();
+      else if (btnId === "tr-prac-step") a.setPracticeStyle("step");
+      else if (btnId === "tr-prac-rt") a.setPracticeStyle("realtime");
+      else if (btnId === "tr-prac-policy") a.cycleMistakePolicy();
+      else if (btnId === "tr-prac-toggle") a.togglePracticeRunning();
+      else if (btnId === "tr-find-listen") a.listenFindTarget();
+      else if (btnId === "tr-find-range") a.cycleFindRange();
+      else if (btnId === "tr-find-acc") a.cycleFindAccidentals();
+      else if (btnId === "tr-ear-listen") a.listenEar();
+      else if (btnId === "tr-ear-new") a.nextEarMotif();
+      else if (btnId === "tr-ear-reveal") a.revealEar();
+      else if (btnId === "tr-ear-mode") a.toggleEarMode();
+      else if (btnId === "tr-ear-scale") a.cycleEarScale();
+      else if (btnId === "tr-ear-stream") a.toggleEarStreaming();
+      else if (btnId === "tr-rhy-diff") a.cycleRhythmDifficulty();
+      else if (btnId === "tr-rhy-meter") a.cycleRhythmMeter();
+      else if (btnId === "tr-rhy-pitch") a.toggleRhythmPitchPolicy();
+      else if (btnId === "tr-rhy-gen") a.generateNewRhythm();
+      else if (btnId === "tr-rhy-preset") a.cycleRhythmPreset();
+      else if (btnId === "tr-scale-root") a.cycleScaleRoot();
+      else if (btnId === "tr-scale-formula") a.cycleScaleFormula();
+      else if (btnId === "tr-scale-play") a.playActiveScale();
+      else if (btnId === "tr-scale-load") a.loadScaleToScore();
+      else if (btnId === "tr-scale-constraint") a.nextConstraint();
+      else if (btnId === "tr-scale-call") a.playCallPrompt();
+    }
+  };
 
   const handleStagePointerDownCapture = (ev: React.PointerEvent<HTMLDivElement>) => {
     if (ev.button !== 0 || !board) return;
-    const target = ev.target as HTMLElement | null;
-    if (
-      !target ||
-      target.closest(".canvas-floating-edit-pill") ||
-      target.closest(".canvas-expression-popover") ||
-      target.closest(".canvas-instrument-dock")
-    ) {
-      return;
-    }
     const canvas = ev.currentTarget.querySelector("canvas");
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
@@ -3106,6 +3807,23 @@ export function CanvasStudioBoard({
       x: ev.clientX - rect.left,
       y: ev.clientY - rect.top,
     });
+
+    // 0. Check CanvasIR surface buttons in reverse z-order (open Songbook/Export cards on top win!)
+    const sBtns = surfaceButtonsRef.current;
+    for (let i = sBtns.length - 1; i >= 0; i--) {
+      const btn = sBtns[i]!;
+      if (
+        !btn.disabled &&
+        world.x >= btn.x &&
+        world.x <= btn.x + btn.w &&
+        world.y >= btn.y &&
+        world.y <= btn.y + btn.h
+      ) {
+        ev.stopPropagation();
+        handleSurfaceButtonClick(btn.id);
+        return;
+      }
+    }
 
     // 1. Check floating instrument pill action buttons (🔊 playback voice / × remove instrument)
     for (let i = instPillActionsRef.current.length - 1; i >= 0; i--) {
@@ -3184,470 +3902,6 @@ export function CanvasStudioBoard({
       onPointerDownCapture={handleStagePointerDownCapture}
     >
       <BoardStage refs={refs} className="canvas-studio-board-stage" />
-
-      {/* Visual Instrument Dock on the Canvas: click icons to add/toggle multiple instruments simultaneously */}
-      <aside
-        className="canvas-instrument-dock"
-        aria-label="Instruments on canvas"
-        data-testid="canvas-instrument-dock"
-      >
-        <span className="instrument-dock-heading">Instruments</span>
-        {PORTABLE_INSTRUMENTS.map((inst) => {
-          const isActive = activeInstrumentIds.includes(inst.id);
-          const isVoice = playbackInstrumentId === inst.id;
-          const spec = getSkeuomorphicAssetSpec(inst.id);
-          return (
-            <div key={inst.id} className="instrument-dock-item">
-              <button
-                type="button"
-                data-testid={`dock-inst-${inst.id}`}
-                aria-pressed={isActive}
-                title={
-                  isActive
-                    ? `${inst.shortName} is on canvas (click to toggle)`
-                    : `Add ${inst.shortName} to canvas`
-                }
-                className={`instrument-dock-btn ${isActive ? "active" : ""} ${isVoice ? "voice" : ""}`}
-                onClick={() => onToggleInstrument(inst.id)}
-              >
-                {spec ? (
-                  <img
-                    src={resolveInstrumentAssetUrl(spec.relativePath)}
-                    alt=""
-                    className="instrument-dock-thumb"
-                  />
-                ) : (
-                  <span className="instrument-dock-emoji" aria-hidden="true">
-                    🎹
-                  </span>
-                )}
-                <span className="instrument-dock-label">
-                  {inst.shortName
-                    .replace("Harmonica ", "")
-                    .replace("Kalimba ", "")
-                    .replace("Melodica ", "")}
-                </span>
-              </button>
-              {isActive && (
-                <button
-                  type="button"
-                  data-testid={`dock-voice-${inst.id}`}
-                  aria-label={`Use ${inst.shortName} sound for playback`}
-                  title={
-                    isVoice
-                      ? `${inst.shortName} is the active playback sound`
-                      : `Switch playback sound to ${inst.shortName}`
-                  }
-                  className={`instrument-dock-voice-btn ${isVoice ? "active" : ""}`}
-                  onClick={() => onSelectPlaybackInstrument(inst.id)}
-                >
-                  {isVoice ? "🔊" : "🔇"}
-                </button>
-              )}
-            </div>
-          );
-        })}
-      </aside>
-
-      {/* Contextual Floating Edit Pill (Compose mode only — hidden in trainer modes so the canvas stays clean) */}
-      {isComposeMode && selectedEvent && (
-        <div
-          className={`canvas-floating-edit-pill ${editPillCollapsed ? "collapsed" : ""}`}
-          role="toolbar"
-          aria-label="Selected note editor"
-          data-testid="canvas-floating-edit-pill"
-        >
-          <button
-            type="button"
-            className="edit-pill-collapse-btn"
-            data-testid="canvas-edit-pill-toggle"
-            aria-label={editPillCollapsed ? "Expand note editor" : "Collapse note editor"}
-            title={editPillCollapsed ? "Expand note editor" : "Collapse note editor"}
-            onClick={() => setEditPillCollapsed((c) => !c)}
-          >
-            {editPillCollapsed ? "▴" : "▾"}
-          </button>
-
-          <span className="edit-pill-readout" data-testid="canvas-selected-readout">
-            <strong>
-              {selectedEvent.kind === "note"
-                ? namingSystem === "solfege" && selectedEvent.midi !== undefined
-                  ? teachingNoteName(selectedEvent.midi, "solfege")
-                  : formatWrittenPitch(selectedEvent.writtenPitch, selectedEvent.midi)
-                : "Rest"}
-            </strong>
-            {selectedEventIds.length > 1 ? ` (${selectedEventIds.length} selected)` : ""}
-            {selectedPlacement && selectedEvent.kind === "note" && (
-              <span className="edit-pill-fingering"> · {selectedPlacement.label}</span>
-            )}
-          </span>
-
-          {!editPillCollapsed && (
-            <>
-              <div className="edit-pill-group" role="group" aria-label="Pitch">
-                <button
-                  type="button"
-                  title="Step pitch up (↑)"
-                  disabled={selectedEvent.kind !== "note"}
-                  onClick={() =>
-                    onExecuteCommand({
-                      type: "move-pitch-diatonically",
-                      eventId: selectedEvent.id,
-                      deltaSteps: 1,
-                    })
-                  }
-                >
-                  ↑
-                </button>
-                <button
-                  type="button"
-                  title="Step pitch down (↓)"
-                  disabled={selectedEvent.kind !== "note"}
-                  onClick={() =>
-                    onExecuteCommand({
-                      type: "move-pitch-diatonically",
-                      eventId: selectedEvent.id,
-                      deltaSteps: -1,
-                    })
-                  }
-                >
-                  ↓
-                </button>
-                <button
-                  type="button"
-                  title="Flat (b)"
-                  aria-label="Flat"
-                  disabled={selectedEvent.kind !== "note"}
-                  className={selectedAccidental === "flat" ? "active" : ""}
-                  onClick={() => applyAccidentalToSelected("flat")}
-                >
-                  ♭
-                </button>
-                <button
-                  type="button"
-                  title="Natural (n)"
-                  aria-label="Natural"
-                  disabled={selectedEvent.kind !== "note"}
-                  className={selectedAccidental === "natural" ? "active" : ""}
-                  onClick={() => applyAccidentalToSelected("natural")}
-                >
-                  ♮
-                </button>
-                <button
-                  type="button"
-                  title="Sharp (#)"
-                  aria-label="Sharp"
-                  disabled={selectedEvent.kind !== "note"}
-                  className={selectedAccidental === "sharp" ? "active" : ""}
-                  onClick={() => applyAccidentalToSelected("sharp")}
-                >
-                  ♯
-                </button>
-                <button
-                  type="button"
-                  title="Shift octave down"
-                  onClick={() =>
-                    onExecuteCommand({
-                      type: "shift-octave",
-                      eventIds: [...selectedEventIds],
-                      octaves: -1,
-                    })
-                  }
-                >
-                  −8va
-                </button>
-                <button
-                  type="button"
-                  title="Shift octave up"
-                  onClick={() =>
-                    onExecuteCommand({
-                      type: "shift-octave",
-                      eventIds: [...selectedEventIds],
-                      octaves: 1,
-                    })
-                  }
-                >
-                  +8va
-                </button>
-              </div>
-
-              <div className="edit-pill-group" role="group" aria-label="Duration">
-                {DURATION_PRESETS.filter((p) =>
-                  ["1/1", "1/2", "1/4", "1/8", "1/16"].includes(p.id),
-                ).map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    className={selectedEvent.durationTick === preset.ticks ? "active" : ""}
-                    title={preset.label}
-                    onClick={() =>
-                      onExecuteCommand({
-                        type: "set-duration",
-                        eventId: selectedEvent.id,
-                        durationTick: preset.ticks,
-                      })
-                    }
-                  >
-                    {preset.shortLabel}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  disabled={!canTie}
-                  className={selectedEvent.tieOut ? "active" : ""}
-                  title="Toggle tie to next note"
-                  onClick={() =>
-                    onExecuteCommand({
-                      type: "toggle-tie",
-                      eventId: selectedEvent.id,
-                    })
-                  }
-                >
-                  Tie
-                </button>
-              </div>
-
-              <div className="edit-pill-group" role="group" aria-label="Structure">
-                <button
-                  type="button"
-                  title="Convert between Note and Rest (R)"
-                  onClick={() =>
-                    onExecuteCommand({
-                      type: "convert-note-rest",
-                      eventId: selectedEvent.id,
-                      targetKind: selectedEvent.kind === "note" ? "rest" : "note",
-                    })
-                  }
-                >
-                  {selectedEvent.kind === "note" ? "→ Rest" : "→ Note"}
-                </button>
-                <button
-                  type="button"
-                  title="Insert note after"
-                  onClick={() =>
-                    onExecuteCommand({
-                      type: "insert-event",
-                      targetEventId: selectedEvent.id,
-                      placement: "after",
-                      kind: "note",
-                      durationTick: selectedEvent.durationTick,
-                      midi: selectedEvent.midi ?? 60,
-                    })
-                  }
-                >
-                  + Note
-                </button>
-                <button
-                  type="button"
-                  disabled={!canSplit}
-                  title="Split selected event in half"
-                  onClick={() =>
-                    onExecuteCommand({
-                      type: "split-event",
-                      eventId: selectedEvent.id,
-                    })
-                  }
-                >
-                  Split
-                </button>
-                <button
-                  type="button"
-                  disabled={!canMerge}
-                  title="Merge selected events"
-                  onClick={() =>
-                    onExecuteCommand({
-                      type: "merge-events",
-                      eventIds: [...selectedEventIds],
-                    })
-                  }
-                >
-                  Merge
-                </button>
-                <button
-                  type="button"
-                  data-testid="canvas-duplicate-btn"
-                  title="Duplicate selection (Ctrl/Cmd+D)"
-                  onClick={() => onDuplicateSelection?.()}
-                >
-                  Dup
-                </button>
-                <button
-                  type="button"
-                  data-testid="canvas-expression-btn"
-                  className={showExpressionPanel ? "active" : ""}
-                  disabled={selectedEvent.kind !== "note"}
-                  title="Edit Volume (auto dynamics pp–ff) & exact MIDI start/gate duration"
-                  onClick={() => setShowExpressionPanel((v) => !v)}
-                >
-                  {dynamicMarkingForVelocity(selectedEvent.velocity)} ▾
-                </button>
-                <button
-                  type="button"
-                  title="Delete selected event (Delete)"
-                  onClick={() =>
-                    onExecuteCommand({
-                      type: "delete-event",
-                      eventId: selectedEvent.id,
-                      policy: "close-gap",
-                    })
-                  }
-                >
-                  Delete
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      )}
-
-      {isComposeMode &&
-        selectedEvent &&
-        showExpressionPanel &&
-        !editPillCollapsed &&
-        selectedEvent.kind === "note" && (
-          <div
-            className="canvas-expression-popover"
-            data-testid="canvas-expression-popover"
-            role="region"
-            aria-label="MIDI timing and dynamics"
-          >
-            <div className="expr-row">
-              <span className="expr-label">Volume</span>
-              <div className="expr-dynamics-group" role="group" aria-label="Dynamic markings">
-                {(["pp", "p", "mp", "mf", "f", "ff"] as const).map((dyn: DynamicMarking) => {
-                  const activeDyn = dynamicMarkingForVelocity(selectedEvent.velocity) === dyn;
-                  return (
-                    <button
-                      key={dyn}
-                      type="button"
-                      data-testid={`expr-dyn-${dyn}`}
-                      className={activeDyn ? "active" : ""}
-                      onClick={() =>
-                        onExecuteCommand({
-                          type: "set-note-expression",
-                          eventIds:
-                            selectedEventIds.length > 0
-                              ? [...selectedEventIds]
-                              : [selectedEvent.id],
-                          velocity: VELOCITY_FOR_DYNAMIC[dyn],
-                        })
-                      }
-                    >
-                      {dyn}
-                    </button>
-                  );
-                })}
-              </div>
-              <input
-                type="range"
-                aria-label="Note volume velocity"
-                data-testid="expr-volume-slider"
-                min={10}
-                max={100}
-                step={2}
-                value={Math.round((selectedEvent.velocity ?? 0.68) * 100)}
-                onPointerDown={() => {
-                  exprSliderDraggingRef.current = false;
-                }}
-                onChange={(e) => {
-                  const shouldCoalesce = exprSliderDraggingRef.current;
-                  exprSliderDraggingRef.current = true;
-                  onExecuteCommand({
-                    type: "set-note-expression",
-                    eventIds:
-                      selectedEventIds.length > 0 ? [...selectedEventIds] : [selectedEvent.id],
-                    velocity: Number(e.target.value) / 100,
-                    coalesce: shouldCoalesce,
-                  });
-                }}
-              />
-              <span className="expr-val">
-                {Math.round((selectedEvent.velocity ?? 0.68) * 100)}% (
-                <em>{dynamicMarkingForVelocity(selectedEvent.velocity)}</em>)
-              </span>
-            </div>
-
-            <div className="expr-row">
-              <span className="expr-label">MIDI Gate</span>
-              <input
-                type="range"
-                aria-label="Exact MIDI gate duration"
-                data-testid="expr-gate-slider"
-                min={15}
-                max={115}
-                step={5}
-                value={Math.round((selectedEvent.midiGateRatio ?? 1) * 100)}
-                onPointerDown={() => {
-                  exprSliderDraggingRef.current = false;
-                }}
-                onChange={(e) => {
-                  const shouldCoalesce = exprSliderDraggingRef.current;
-                  exprSliderDraggingRef.current = true;
-                  onExecuteCommand({
-                    type: "set-note-expression",
-                    eventIds:
-                      selectedEventIds.length > 0 ? [...selectedEventIds] : [selectedEvent.id],
-                    midiGateRatio: Number(e.target.value) / 100,
-                    coalesce: shouldCoalesce,
-                  });
-                }}
-              />
-              <span className="expr-val">
-                {Math.round(selectedEvent.durationTick * (selectedEvent.midiGateRatio ?? 1))}/
-                {selectedEvent.durationTick}t (
-                {Math.round((selectedEvent.midiGateRatio ?? 1) * 100)}
-                %)
-              </span>
-            </div>
-
-            <div className="expr-row">
-              <span className="expr-label">MIDI Start</span>
-              <input
-                type="range"
-                aria-label="Exact MIDI start offset"
-                data-testid="expr-start-slider"
-                min={-240}
-                max={240}
-                step={15}
-                value={selectedEvent.midiStartOffsetTick ?? 0}
-                onPointerDown={() => {
-                  exprSliderDraggingRef.current = false;
-                }}
-                onChange={(e) => {
-                  const shouldCoalesce = exprSliderDraggingRef.current;
-                  exprSliderDraggingRef.current = true;
-                  onExecuteCommand({
-                    type: "set-note-expression",
-                    eventIds:
-                      selectedEventIds.length > 0 ? [...selectedEventIds] : [selectedEvent.id],
-                    midiStartOffsetTick: Number(e.target.value),
-                    coalesce: shouldCoalesce,
-                  });
-                }}
-              />
-              <span className="expr-val">
-                {(selectedEvent.midiStartOffsetTick ?? 0) > 0 ? "+" : ""}
-                {selectedEvent.midiStartOffsetTick ?? 0}t
-              </span>
-              <button
-                type="button"
-                className="expr-reset-btn"
-                data-testid="expr-reset-btn"
-                onClick={() =>
-                  onExecuteCommand({
-                    type: "set-note-expression",
-                    eventIds:
-                      selectedEventIds.length > 0 ? [...selectedEventIds] : [selectedEvent.id],
-                    midiGateRatio: 1,
-                    midiStartOffsetTick: 0,
-                  })
-                }
-              >
-                Reset
-              </button>
-            </div>
-          </div>
-        )}
     </div>
   );
 }

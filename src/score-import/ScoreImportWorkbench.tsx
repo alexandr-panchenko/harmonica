@@ -4,9 +4,8 @@ import { trainerUrl } from "../app/url";
 import { PlaybackEngine, type PlaybackVoiceFamily } from "../audio/PlaybackEngine";
 import { CanvasStudioBoard, type StudioScorePartView } from "../canvas-workbench/CanvasStudioBoard";
 import type { ScoreViewMode } from "../canvas-workbench/pianoRollCanvas";
-import { ThemeControl } from "../components/ThemeControl";
+import { THEME_STORAGE_KEY, applyTheme } from "../design/theme";
 import {
-  PORTABLE_INSTRUMENTS,
   getPortableInstrumentProfile,
   type PortableInstrumentId,
 } from "../instruments/instrumentProfiles";
@@ -34,7 +33,6 @@ import {
 import {
   editableArrangementToMelody,
   parseStudioProjectJson,
-  serializeArrangementToAbc,
   serializeMultiPartProjectJson,
   serializeMultiPartToAbc,
   serializeMultiPartToMidi,
@@ -42,11 +40,7 @@ import {
 } from "../score-editor/serialization";
 import { importMidi, importScore, type Project } from "./core";
 import { melodyToStudioProject } from "./melodyToStudioProject";
-import {
-  StudioPracticeDock,
-  type StudioMode,
-  type StudioPracticeVisualState,
-} from "./StudioPracticeDock";
+import { useStudioPracticeController, type StudioMode } from "./useStudioPracticeController";
 
 interface StarterMelodySpec {
   readonly id: string;
@@ -166,8 +160,6 @@ function syncSelectionAfterEdit(
 const player = new PlaybackEngine();
 
 export function ScoreImportWorkbench() {
-  const [project, setProject] = useState<Project>();
-  const [selectedCandidateId, setSelectedCandidateId] = useState("");
   const [parts, setParts] = useState<StudioPart[]>([]);
   const [activePartId, setActivePartId] = useState<string>("part-1");
   const historiesRef = useRef<Map<string, EditorCommandHistory>>(new Map());
@@ -180,9 +172,6 @@ export function ScoreImportWorkbench() {
   const [playbackInstrumentId, setPlaybackInstrumentId] =
     useState<PortableInstrumentId>("harmonica-c12");
   const [viewMode, setViewMode] = useState<ScoreViewMode>("staff");
-  const [layoutMode, setLayoutMode] = useState<"stack" | "side">("stack");
-  const [editingPartId, setEditingPartId] = useState<string | null>(null);
-  const [editingLabel, setEditingLabel] = useState("");
   const [selection, setSelection] = useState<EditorSelectionState>({ selectedIds: [] });
 
   // Playback state (drives live playhead on engraved abcjs canvas + live instrument animation)
@@ -198,10 +187,10 @@ export function ScoreImportWorkbench() {
   const [namingSystem, setNamingSystem] = useState<NamingSystem>(() =>
     localStorage.getItem("harmonica-note-naming") === "solfege" ? "solfege" : "letters",
   );
-  const [showHoleNumbers, setShowHoleNumbers] = useState<boolean>(
+  const [showHoleNumbers] = useState<boolean>(
     () => localStorage.getItem("harmonica-show-hole-numbers") !== "false",
   );
-  const [showNoteNames, setShowNoteNames] = useState<boolean>(
+  const [showNoteNames] = useState<boolean>(
     () => localStorage.getItem("harmonica-show-note-names") !== "false",
   );
   const [showStaffLabels, setShowStaffLabels] = useState<boolean>(
@@ -211,13 +200,9 @@ export function ScoreImportWorkbench() {
     readonly midi: number;
     readonly seq: number;
   } | null>(null);
-  const [practiceVisualState, setPracticeVisualState] = useState<
-    StudioPracticeVisualState | undefined
-  >(undefined);
   const touchSeqRef = useRef(0);
 
-  // Clean popovers & drag-drop state
-  const [openMenu, setOpenMenu] = useState<"import" | "export" | "aids" | null>(null);
+  // Drag-drop & status state
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
@@ -267,8 +252,6 @@ export function ScoreImportWorkbench() {
       const cand =
         imported.candidates.find((c) => c.id === (candidateId || imported.selectedCandidateId)) ??
         imported.candidates[0];
-      setProject(imported);
-      setSelectedCandidateId(cand?.id ?? "");
       if (!cand) return;
       const editable = createEditableArrangementFromCandidate(imported, cand.id);
       const partId = "part-1";
@@ -290,55 +273,6 @@ export function ScoreImportWorkbench() {
       const firstEv = editable.arrangement.events[0];
       setSelection(firstEv ? selectSingleEvent(firstEv.id) : { selectedIds: [] });
       setRevisionTick((t) => t + 1);
-    },
-    [stopPlayback],
-  );
-
-  const loadAllCandidatesAsParts = useCallback(
-    (imported: Project) => {
-      stopPlayback();
-      const nonEmpty = imported.candidates
-        .filter((c) => (c.metrics.noteCount ?? 0) > 0)
-        .slice(0, 6);
-      if (nonEmpty.length === 0) return;
-      const defaultOrder: PortableInstrumentId[] = [
-        "harmonica-c12",
-        "melodica-37",
-        "kalimba-41c",
-        "pontic-lyra",
-        "harmonica-c10",
-        "midi-keyboard",
-      ];
-      const nextMap = new Map<string, EditorCommandHistory>();
-      const nextParts: StudioPart[] = [];
-      const nextInstIds: PortableInstrumentId[] = [];
-      nonEmpty.forEach((cand, idx) => {
-        const editable = createEditableArrangementFromCandidate(imported, cand.id);
-        const partId = `part-${idx + 1}`;
-        const instId = defaultOrder[idx % defaultOrder.length]!;
-        nextMap.set(partId, new EditorCommandHistory(editable));
-        if (!nextInstIds.includes(instId)) nextInstIds.push(instId);
-        nextParts.push({
-          id: partId,
-          label: cand.label ? cand.label.slice(0, 22) : `Part ${idx + 1}`,
-          color: PART_COLORS[idx % PART_COLORS.length]!,
-          instrumentId: instId,
-          muted: false,
-          project: editable,
-        });
-      });
-      historiesRef.current = nextMap;
-      nextPartSeqRef.current = nextParts.length + 1;
-      setProject(imported);
-      setSelectedCandidateId(nonEmpty[0]!.id);
-      setParts(nextParts);
-      setActivePartId(nextParts[0]!.id);
-      setActiveInstrumentIds(nextInstIds);
-      setPlaybackInstrumentId(nextParts[0]!.instrumentId);
-      const firstEv = nextParts[0]!.project.arrangement.events[0];
-      setSelection(firstEv ? selectSingleEvent(firstEv.id) : { selectedIds: [] });
-      setRevisionTick((t) => t + 1);
-      setStatusMessage(`Loaded ${nextParts.length} tracks as stacked Parts`);
     },
     [stopPlayback],
   );
@@ -428,19 +362,6 @@ export function ScoreImportWorkbench() {
     [parts],
   );
 
-  const handleBindInstrumentToPart = useCallback(
-    (partId: string, instrumentId: PortableInstrumentId) => {
-      setParts((prev) => prev.map((p) => (p.id === partId ? { ...p, instrumentId } : p)));
-      setActiveInstrumentIds((prev) =>
-        prev.includes(instrumentId) ? prev : [...prev, instrumentId],
-      );
-      if (partId === activePartId) {
-        setPlaybackInstrumentId(instrumentId);
-      }
-    },
-    [activePartId],
-  );
-
   const handleTogglePartMute = useCallback((partId: string) => {
     setParts((prev) =>
       prev.map((p) => (p.id === partId ? { ...p, muted: !p.muted, solo: false } : p)),
@@ -452,14 +373,6 @@ export function ScoreImportWorkbench() {
       prev.map((p) =>
         p.id === partId ? { ...p, solo: !p.solo, muted: !p.solo ? false : p.muted } : p,
       ),
-    );
-  }, []);
-
-  const handleRenamePart = useCallback((partId: string, nextLabel: string) => {
-    const trimmed = nextLabel.trim();
-    if (!trimmed) return;
-    setParts((prev) =>
-      prev.map((p) => (p.id === partId ? { ...p, label: trimmed.slice(0, 24) } : p)),
     );
   }, []);
 
@@ -899,7 +812,6 @@ export function ScoreImportWorkbench() {
         return;
       }
       if (e.key === "Escape") {
-        setOpenMenu(null);
         if (isPlaying) stopPlayback();
         return;
       }
@@ -1005,7 +917,6 @@ export function ScoreImportWorkbench() {
     async (file: File) => {
       setErrorMessage("");
       setStatusMessage(`Importing ${file.name}…`);
-      setOpenMenu(null);
       try {
         if (file.name.toLowerCase().endsWith(".json")) {
           const text = await file.text();
@@ -1013,9 +924,6 @@ export function ScoreImportWorkbench() {
           stopPlayback();
           if (parsedResult.version === 2) {
             const loaded = parsedResult.file;
-            const firstProj = loaded.parts[0]!.project;
-            setProject(firstProj.sourceProject);
-            setSelectedCandidateId(firstProj.sourceCandidateId);
             const nextMap = new Map<string, EditorCommandHistory>();
             const nextInsts: PortableInstrumentId[] = [];
             const nextParts: StudioPart[] = loaded.parts.map((entry) => {
@@ -1049,8 +957,6 @@ export function ScoreImportWorkbench() {
             return;
           }
           const parsed = parsedResult.project;
-          setProject(parsed.sourceProject);
-          setSelectedCandidateId(parsed.sourceCandidateId);
           const partId = "part-1";
           const nextMap = new Map<string, EditorCommandHistory>();
           nextMap.set(partId, new EditorCommandHistory(parsed));
@@ -1093,20 +999,69 @@ export function ScoreImportWorkbench() {
     link.download = name;
     link.click();
     URL.revokeObjectURL(url);
-    setOpenMenu(null);
   };
 
-  const openInSongPractice = () => {
-    if (!arrangement) return;
-    stopPlayback();
-    const abc = serializeArrangementToAbc(arrangement);
-    sessionStorage.setItem("score-import-abc", abc);
-    window.location.href = trainerUrl("?import=workbench");
-  };
+  const handleToggleTheme = useCallback(() => {
+    const next = isDark ? "light" : "dark";
+    localStorage.setItem(THEME_STORAGE_KEY, next);
+    applyTheme(next);
+    document.documentElement.dataset.themePreference = next;
+    document.documentElement.dataset.theme = next;
+    setIsDark(next === "dark");
+  }, [isDark]);
 
-  const dispatchViewport = (action: "fit" | "zoom-in" | "zoom-out") => {
-    window.dispatchEvent(new CustomEvent("canvas-studio-viewport", { detail: { action } }));
-  };
+  const handleLoadSongKey = useCallback(
+    (songKey: string) => {
+      const song = SONGS[songKey];
+      if (!song) return;
+      handleLoadMelody(parseAbc(song.abc, songKey));
+    },
+    [handleLoadMelody],
+  );
+
+  const handleExportFormat = useCallback(
+    (fmt: "mid" | "xml" | "abc" | "json" | "trainer") => {
+      if (fmt === "trainer") {
+        stopPlayback();
+        window.location.href = trainerUrl();
+        return;
+      }
+      if (!arrangement) return;
+      if (fmt === "mid") {
+        downloadBlob(`${arrangement.title}.mid`, serializeMultiPartToMidi(partViews), "audio/midi");
+      } else if (fmt === "xml") {
+        downloadBlob(
+          `${arrangement.title}.musicxml`,
+          serializeMultiPartToMusicXml(partViews),
+          "application/vnd.recordare.musicxml+xml",
+        );
+      } else if (fmt === "abc") {
+        downloadBlob(`${arrangement.title}.abc`, serializeMultiPartToAbc(partViews), "text/plain");
+      } else {
+        downloadBlob(
+          `${arrangement.title}.harmonica-project.json`,
+          serializeMultiPartProjectJson(parts, activePart?.id ?? activePartId),
+          "application/json",
+        );
+      }
+    },
+    [activePart?.id, activePartId, arrangement, partViews, parts],
+  );
+
+  const practiceController = useStudioPracticeController({
+    mode: studioMode,
+    arrangement: arrangement ?? null,
+    instrumentId: playbackInstrumentId,
+    voiceFamily: activeInstrument.family,
+    namingSystem,
+    isAudioPlaying: isPlaying,
+    externalTouchNote,
+    onAuditionNote: auditionNote,
+    onLoadMelody: handleLoadMelody,
+    onSelectEventId: (evId) => setSelection(selectSingleEvent(evId)),
+    onSetPracticePlayheadBeat: setPlayheadBeat,
+    onMidiStepInsert: handleMidiStepInsert,
+  });
 
   return (
     <div
@@ -1125,7 +1080,7 @@ export function ScoreImportWorkbench() {
         if (file) void handleFileImport(file);
       }}
     >
-      {/* Hidden native file input */}
+      {/* Hidden native file input (triggered from Songbook surface on canvas or drag-and-drop) */}
       <input
         ref={fileInputRef}
         type="file"
@@ -1138,557 +1093,6 @@ export function ScoreImportWorkbench() {
           e.target.value = "";
         }}
       />
-
-      {/* Single sleek floating Top Bar */}
-      <header className="canvas-studio-topbar" aria-label="Canvas Studio controls">
-        <div className="studio-bar-group">
-          <a className="studio-link-btn" href={trainerUrl()}>
-            ← Trainer
-          </a>
-
-          <div className="studio-menu-anchor">
-            <button
-              type="button"
-              data-testid="studio-import-menu-btn"
-              className={openMenu === "import" ? "active" : ""}
-              onClick={() => setOpenMenu((m) => (m === "import" ? null : "import"))}
-            >
-              Import ▾
-            </button>
-            {openMenu === "import" && (
-              <div className="studio-popover" data-testid="studio-import-popover">
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    fileInputRef.current?.click();
-                  }}
-                >
-                  Open MIDI / MusicXML / WAV / JSON…
-                </button>
-                <div className="studio-popover-divider">
-                  Song Library ({Object.keys(SONGS).length})
-                </div>
-                <div className="studio-song-library-list" data-testid="studio-song-library-list">
-                  {Object.entries(SONGS).map(([key, song]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      data-testid={`studio-song-${key}`}
-                      onClick={() => {
-                        setOpenMenu(null);
-                        handleLoadMelody(parseAbc(song.abc, key));
-                      }}
-                    >
-                      ♫ {song.title}
-                    </button>
-                  ))}
-                </div>
-                <p className="studio-popover-hint">
-                  Tip: You can also drop any .mid, .musicxml, .mxl, or .wav file anywhere on the
-                  canvas.
-                </p>
-              </div>
-            )}
-          </div>
-
-          {project && project.candidates.length > 1 && (
-            <>
-              <select
-                aria-label="Select track or candidate"
-                data-testid="studio-candidate-select"
-                className="studio-select"
-                value={selectedCandidateId}
-                onChange={(e) => loadEditableProject(project, e.target.value)}
-              >
-                {project.candidates.map((cand) => (
-                  <option key={cand.id} value={cand.id}>
-                    {cand.label} ({cand.metrics.noteCount} notes)
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                data-testid="studio-load-all-parts-btn"
-                title="Load all tracks from this file as stacked ensemble Parts"
-                onClick={() => loadAllCandidatesAsParts(project)}
-              >
-                + All Tracks
-              </button>
-            </>
-          )}
-        </div>
-
-        {/* Center Playback Controls */}
-        <div className="studio-bar-group" role="group" aria-label="Playback controls">
-          <button
-            type="button"
-            className={isPlaying ? "active" : "primary"}
-            data-testid="studio-play-btn"
-            disabled={!arrangement}
-            onClick={() => (isPlaying ? stopPlayback() : startPlayback("all"))}
-          >
-            {isPlaying ? "■ Stop" : "▶ Play"}
-          </button>
-          <button
-            type="button"
-            aria-pressed={loopEnabled}
-            className={loopEnabled ? "active" : ""}
-            title="Loop playback"
-            onClick={() => setLoopEnabled((v) => !v)}
-          >
-            ↻
-          </button>
-          {arrangement && (
-            <label className="studio-bpm-field" aria-label="Tempo BPM">
-              <input
-                type="number"
-                min={40}
-                max={220}
-                value={arrangement.tempoQpm}
-                onChange={(e) => {
-                  const nextTempo = Math.max(40, Math.min(220, Number(e.target.value) || 100));
-                  executeCommand({ type: "set-metadata", tempoQpm: nextTempo });
-                }}
-              />
-              <span>BPM</span>
-            </label>
-          )}
-
-          <div
-            className="studio-view-segmented"
-            role="group"
-            aria-label="Score view mode"
-            data-testid="studio-view-mode-group"
-          >
-            <button
-              type="button"
-              data-testid="view-mode-staff"
-              className={viewMode === "staff" ? "active" : ""}
-              aria-pressed={viewMode === "staff"}
-              title="Engraved music staff"
-              onClick={() => setViewMode("staff")}
-            >
-              Staff
-            </button>
-            <button
-              type="button"
-              data-testid="view-mode-piano-roll"
-              className={viewMode === "piano-roll" ? "active" : ""}
-              aria-pressed={viewMode === "piano-roll"}
-              title="Interactive MIDI Piano Roll"
-              onClick={() => setViewMode("piano-roll")}
-            >
-              Roll
-            </button>
-            <button
-              type="button"
-              data-testid="view-mode-overlay"
-              className={viewMode === "overlay" ? "active" : ""}
-              aria-pressed={viewMode === "overlay"}
-              title="Overlay Staff + MIDI Piano Roll"
-              onClick={() => setViewMode("overlay")}
-            >
-              Overlay
-            </button>
-          </div>
-        </div>
-
-        {/* Right: Playback Voice Picker, Undo/Redo, Fit, Export, Aids */}
-        <div className="studio-bar-group">
-          <select
-            aria-label="Active instrument"
-            title="Select playback instrument sound"
-            data-testid="studio-instrument-select"
-            className="studio-select studio-instrument-select"
-            value={playbackInstrumentId}
-            onChange={(e) => handleSelectPlaybackInstrument(e.target.value)}
-          >
-            {PORTABLE_INSTRUMENTS.map((inst) => (
-              <option key={inst.id} value={inst.id}>
-                🔊 {inst.shortName}
-              </option>
-            ))}
-          </select>
-
-          <button
-            type="button"
-            title="Undo (Ctrl/Cmd+Z)"
-            disabled={!activeHistory?.canUndo}
-            onClick={handleUndo}
-          >
-            ↶
-          </button>
-          <button
-            type="button"
-            title="Redo (Ctrl/Cmd+Shift+Z)"
-            disabled={!activeHistory?.canRedo}
-            onClick={handleRedo}
-          >
-            ↷
-          </button>
-
-          <button
-            type="button"
-            title="Reset view to fit canvas"
-            onClick={() => dispatchViewport("fit")}
-          >
-            Fit
-          </button>
-
-          <div className="studio-menu-anchor">
-            <button
-              type="button"
-              data-testid="studio-export-menu-btn"
-              className={openMenu === "export" ? "active" : ""}
-              disabled={!arrangement}
-              onClick={() => setOpenMenu((m) => (m === "export" ? null : "export"))}
-            >
-              Export ▾
-            </button>
-            {openMenu === "export" && editorProject && arrangement && (
-              <div
-                className="studio-popover studio-popover-right"
-                data-testid="studio-export-popover"
-              >
-                <button type="button" className="primary" onClick={openInSongPractice}>
-                  Open in Song Practice →
-                </button>
-                <div className="studio-popover-divider">
-                  {parts.length > 1 ? `Download (${parts.length} Parts)` : "Download"}
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    downloadBlob(
-                      `${arrangement.title}.abc`,
-                      serializeMultiPartToAbc(partViews),
-                      "text/plain",
-                    )
-                  }
-                >
-                  ABC Notation (.abc)
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    downloadBlob(
-                      `${arrangement.title}.mid`,
-                      serializeMultiPartToMidi(partViews),
-                      "audio/midi",
-                    )
-                  }
-                >
-                  Standard MIDI (.mid)
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    downloadBlob(
-                      `${arrangement.title}.musicxml`,
-                      serializeMultiPartToMusicXml(partViews),
-                      "application/vnd.recordare.musicxml+xml",
-                    )
-                  }
-                >
-                  MusicXML 4.0 (.musicxml)
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    downloadBlob(
-                      `${arrangement.title}.harmonica-project.json`,
-                      serializeMultiPartProjectJson(parts, activePart?.id ?? activePartId),
-                      "application/json",
-                    )
-                  }
-                >
-                  Project File (.json)
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="studio-menu-wrap">
-            <button
-              type="button"
-              data-testid="studio-aids-btn"
-              className={openMenu === "aids" ? "active" : ""}
-              aria-expanded={openMenu === "aids"}
-              title="Note naming (Letters / Solfège), label toggles, and 3-state theme"
-              onClick={() => setOpenMenu((m) => (m === "aids" ? null : "aids"))}
-            >
-              Aids ▾
-            </button>
-            {openMenu === "aids" && (
-              <div
-                className="studio-popover studio-popover-right studio-aids-popover"
-                data-testid="studio-aids-popover"
-                role="menu"
-              >
-                <div className="studio-popover-divider">Note Naming</div>
-                <div
-                  className="studio-aids-choice-row"
-                  role="group"
-                  aria-label="Note naming system"
-                >
-                  <button
-                    type="button"
-                    data-testid="aids-naming-letters"
-                    className={namingSystem === "letters" ? "active" : ""}
-                    onClick={() => setNamingSystem("letters")}
-                  >
-                    Letters (C D E)
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="aids-naming-solfege"
-                    className={namingSystem === "solfege" ? "active" : ""}
-                    onClick={() => setNamingSystem("solfege")}
-                  >
-                    Solfège (Do Re Mi)
-                  </button>
-                </div>
-
-                <div className="studio-popover-divider">Labels</div>
-                <label className="studio-aids-check">
-                  <input
-                    type="checkbox"
-                    data-testid="aids-toggle-holes"
-                    checked={showHoleNumbers}
-                    onChange={(e) => setShowHoleNumbers(e.target.checked)}
-                  />
-                  Show Hole / Key Numbers
-                </label>
-                <label className="studio-aids-check">
-                  <input
-                    type="checkbox"
-                    data-testid="aids-toggle-notes"
-                    checked={showNoteNames}
-                    onChange={(e) => setShowNoteNames(e.target.checked)}
-                  />
-                  Show Instrument Note Names
-                </label>
-                <label className="studio-aids-check">
-                  <input
-                    type="checkbox"
-                    data-testid="aids-toggle-staff"
-                    checked={showStaffLabels}
-                    onChange={(e) => setShowStaffLabels(e.target.checked)}
-                  />
-                  Show Staff Labels
-                </label>
-
-                <div className="studio-popover-divider">Theme</div>
-                <div className="studio-aids-theme-wrap">
-                  <ThemeControl />
-                </div>
-              </div>
-            )}
-          </div>
-
-          <button
-            type="button"
-            data-testid="studio-layout-toggle-btn"
-            className={layoutMode === "side" ? "active" : ""}
-            title={
-              layoutMode === "side"
-                ? "Switch to stacked layout (instruments below score)"
-                : "Switch to side-by-side layout (instruments beside score)"
-            }
-            onClick={() => setLayoutMode((m) => (m === "stack" ? "side" : "stack"))}
-          >
-            {layoutMode === "side" ? "⊟" : "◫"}
-          </button>
-        </div>
-      </header>
-
-      {/* Compact Unified Mode & Parts Bar */}
-      {parts.length > 0 && (
-        <div
-          className="studio-parts-bar"
-          role="region"
-          aria-label="Score parts and instrument bindings"
-          data-testid="studio-parts-bar"
-        >
-          <div
-            className="studio-mode-switcher"
-            role="tablist"
-            aria-label="Studio workspace mode"
-            data-testid="studio-mode-bar"
-          >
-            {(
-              [
-                ["compose", "Compose"],
-                ["practice", "Practice"],
-                ["find", "Find"],
-                ["ear", "Ear"],
-                ["rhythm", "Rhythm"],
-                ["scales", "Scales"],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                data-testid={`studio-mode-tab-${id}`}
-                aria-selected={studioMode === id}
-                className={studioMode === id ? "active" : ""}
-                onClick={() => {
-                  stopPlayback();
-                  setStudioMode(id);
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          {studioMode === "compose" && (
-            <>
-              <span className="studio-parts-divider" aria-hidden="true" />
-              <span className="studio-parts-bar-label">Parts</span>
-              <div className="studio-parts-list">
-                {parts.map((part) => {
-                  const isSelected = part.id === (activePart?.id ?? activePartId);
-                  const isEffectivelyMuted = anySolo ? !part.solo : part.muted;
-                  const isEditingThis = editingPartId === part.id;
-                  return (
-                    <div
-                      key={part.id}
-                      className={`studio-part-chip ${isSelected ? "active" : ""} ${
-                        isEffectivelyMuted ? "muted" : ""
-                      }`}
-                      data-testid={`studio-part-chip-${part.id}`}
-                    >
-                      {isEditingThis ? (
-                        <input
-                          type="text"
-                          className="studio-part-rename-input"
-                          data-testid={`studio-part-rename-input-${part.id}`}
-                          aria-label={`Rename ${part.label}`}
-                          value={editingLabel}
-                          autoFocus
-                          maxLength={24}
-                          onChange={(e) => setEditingLabel(e.target.value)}
-                          onBlur={() => {
-                            handleRenamePart(part.id, editingLabel);
-                            setEditingPartId(null);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              handleRenamePart(part.id, editingLabel);
-                              setEditingPartId(null);
-                            } else if (e.key === "Escape") {
-                              setEditingPartId(null);
-                            }
-                          }}
-                        />
-                      ) : (
-                        <button
-                          type="button"
-                          className="studio-part-select-btn"
-                          data-testid={`studio-part-tab-${part.id}`}
-                          aria-pressed={isSelected}
-                          title="Click to select part · Double-click to rename"
-                          onClick={() => handleSelectPart(part.id)}
-                          onDoubleClick={() => {
-                            setEditingPartId(part.id);
-                            setEditingLabel(part.label);
-                          }}
-                        >
-                          <span
-                            className="studio-part-dot"
-                            style={{ backgroundColor: part.color }}
-                            aria-hidden="true"
-                          />
-                          <span className="studio-part-name">{part.label}</span>
-                        </button>
-                      )}
-                      <select
-                        aria-label={`${part.label} instrument`}
-                        data-testid={`studio-part-instrument-${part.id}`}
-                        className="studio-part-inst-select"
-                        value={part.instrumentId}
-                        onChange={(e) => handleBindInstrumentToPart(part.id, e.target.value)}
-                      >
-                        {PORTABLE_INSTRUMENTS.map((inst) => (
-                          <option key={inst.id} value={inst.id}>
-                            {inst.shortName}
-                          </option>
-                        ))}
-                      </select>
-                      {parts.length > 1 && (
-                        <button
-                          type="button"
-                          className={`studio-part-icon-btn studio-part-solo-btn ${part.solo ? "active" : ""}`}
-                          data-testid={`studio-part-solo-${part.id}`}
-                          aria-label={part.solo ? `Unsolo ${part.label}` : `Solo ${part.label}`}
-                          title={part.solo ? `Unsolo ${part.label}` : `Solo ${part.label}`}
-                          aria-pressed={Boolean(part.solo)}
-                          onClick={() => handleTogglePartSolo(part.id)}
-                        >
-                          S
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className={`studio-part-icon-btn ${part.muted ? "muted" : ""}`}
-                        data-testid={`studio-part-mute-${part.id}`}
-                        aria-label={part.muted ? `Unmute ${part.label}` : `Mute ${part.label}`}
-                        title={part.muted ? `Unmute ${part.label}` : `Mute ${part.label}`}
-                        aria-pressed={part.muted}
-                        onClick={() => handleTogglePartMute(part.id)}
-                      >
-                        {part.muted ? "🔇" : "🔊"}
-                      </button>
-                      {parts.length > 1 && (
-                        <button
-                          type="button"
-                          className="studio-part-icon-btn studio-part-remove-btn"
-                          data-testid={`studio-part-remove-${part.id}`}
-                          aria-label={`Remove ${part.label}`}
-                          title={`Remove ${part.label}`}
-                          onClick={() => handleRemovePart(part.id)}
-                        >
-                          ×
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-                <button
-                  type="button"
-                  className="studio-add-part-btn"
-                  data-testid="studio-add-part-btn"
-                  onClick={() => void handleAddPart()}
-                >
-                  + Add Part
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      )}
-
-      {/* Unified Practice, Find, Ear, Rhythm, Scales & Live Mic/Tuner/WebMIDI Dock */}
-      {arrangement && (
-        <StudioPracticeDock
-          mode={studioMode}
-          arrangement={arrangement}
-          instrumentId={playbackInstrumentId}
-          voiceFamily={getPortableInstrumentProfile(playbackInstrumentId).family}
-          namingSystem={namingSystem}
-          isAudioPlaying={isPlaying}
-          externalTouchNote={externalTouchNote}
-          onAuditionNote={auditionNote}
-          onLoadMelody={handleLoadMelody}
-          onSelectEventId={(evId) => setSelection(selectSingleEvent(evId))}
-          onSetPracticePlayheadBeat={setPlayheadBeat}
-          onMidiStepInsert={handleMidiStepInsert}
-          onPracticeVisualStateChange={setPracticeVisualState}
-        />
-      )}
 
       {/* Lightweight toast for import errors or status */}
       {(errorMessage || statusMessage) && (
@@ -1711,7 +1115,7 @@ export function ScoreImportWorkbench() {
         </div>
       )}
 
-      {/* Full-viewport Interactive Canvas (Real abcjs Score + Live Animated Instrument) */}
+      {/* Zero-Overlay Full-Viewport Interactive Canvas Studio */}
       <main className="canvas-studio-main">
         {arrangement ? (
           <CanvasStudioBoard
@@ -1721,7 +1125,6 @@ export function ScoreImportWorkbench() {
             activeInstrumentIds={activeInstrumentIds}
             playbackInstrumentId={playbackInstrumentId}
             viewMode={viewMode}
-            layoutMode={layoutMode}
             selectedEventIds={selection.selectedIds}
             outOfRangeEventIds={outOfRangeEventIds}
             playheadBeat={playheadBeat}
@@ -1732,12 +1135,34 @@ export function ScoreImportWorkbench() {
             showHoleNumbers={showHoleNumbers}
             showNoteNames={showNoteNames}
             showStaffLabels={showStaffLabels}
-            practiceVisualState={practiceVisualState}
+            practiceVisualState={practiceController.state.visualState}
+            practiceController={practiceController}
+            canUndo={Boolean(activeHistory?.canUndo)}
+            canRedo={Boolean(activeHistory?.canRedo)}
+            loopEnabled={loopEnabled}
+            onTogglePlay={() => (isPlaying ? stopPlayback() : startPlayback("all"))}
+            onToggleLoop={() => setLoopEnabled((v) => !v)}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onChangeStudioMode={(nextMode) => {
+              stopPlayback();
+              setStudioMode(nextMode);
+            }}
+            onChangeViewMode={setViewMode}
+            onToggleNaming={() => setNamingSystem((n) => (n === "letters" ? "solfege" : "letters"))}
+            onToggleStaffLabels={() => setShowStaffLabels((v) => !v)}
+            onToggleTheme={handleToggleTheme}
+            onAddPart={() => void handleAddPart()}
+            onTogglePartMute={handleTogglePartMute}
+            onTogglePartSolo={handleTogglePartSolo}
+            onRemovePart={handleRemovePart}
+            onOpenFilePicker={() => fileInputRef.current?.click()}
+            onLoadSongKey={handleLoadSongKey}
+            onExportFormat={handleExportFormat}
             onToggleInstrument={handleToggleInstrument}
             onSelectPlaybackInstrument={handleSelectPlaybackInstrument}
             onSelectPart={handleSelectPart}
             onSelectEvent={(evId, shiftKey) => {
-              setOpenMenu(null);
               setSelection((prev) =>
                 shiftKey
                   ? selectContiguousRange(arrangement.events, prev, evId)
@@ -1745,7 +1170,6 @@ export function ScoreImportWorkbench() {
               );
             }}
             onSelectEvents={(eventIds) => {
-              setOpenMenu(null);
               if (eventIds.length > 0) {
                 setSelection({ anchorId: eventIds[0]!, selectedIds: eventIds });
               }
