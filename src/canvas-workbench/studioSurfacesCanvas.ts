@@ -45,6 +45,7 @@ export function drawSurfacePillButton(
   rec: RecordingContext,
   btn: SurfaceButtonDef,
   theme: SurfaceTheme,
+  hovered = false,
 ): void {
   rec.save();
   if (btn.disabled) rec.globalAlpha = 0.42;
@@ -56,12 +57,17 @@ export function drawSurfacePillButton(
       ? theme.dark
         ? "rgba(142, 192, 255, 0.24)"
         : "rgba(27, 82, 147, 0.14)"
-      : theme.dark
-        ? "#252926"
-        : "#ffffff";
+      : hovered && !btn.disabled
+        ? theme.dark
+          ? "#2f3531"
+          : "#f2f0e8"
+        : theme.dark
+          ? "#252926"
+          : "#ffffff";
   rec.fill();
-  rec.strokeStyle = btn.primary || btn.active ? theme.accentCol : theme.borderCol;
-  rec.lineWidth = btn.primary || btn.active ? 1.4 : 1;
+  rec.strokeStyle =
+    btn.primary || btn.active || (hovered && !btn.disabled) ? theme.accentCol : theme.borderCol;
+  rec.lineWidth = btn.primary || btn.active ? 1.4 : hovered && !btn.disabled ? 1.25 : 1;
   rec.stroke();
 
   if (btn.dotColor) {
@@ -83,8 +89,39 @@ export function drawSurfacePillButton(
   rec.restore();
 }
 
+let metronomeAudioCtx: AudioContext | null = null;
+
+/** Crisp woodblock click for the Physical Metronome (accented on beat 1). */
+export function playMetronomeClick(accent: boolean): void {
+  if (typeof window === "undefined") return;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return;
+  if (!metronomeAudioCtx) {
+    metronomeAudioCtx = new AudioCtx();
+  }
+  const ctx = metronomeAudioCtx;
+  if (ctx.state === "suspended") {
+    void ctx.resume();
+  }
+  const now = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = "triangle";
+  osc.frequency.setValueAtTime(accent ? 1320 : 880, now);
+  osc.frequency.exponentialRampToValueAtTime(accent ? 640 : 420, now + 0.035);
+  gain.gain.setValueAtTime(0.001, now);
+  gain.gain.linearRampToValueAtTime(accent ? 0.24 : 0.14, now + 0.004);
+  gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.048);
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + 0.052);
+}
+
 export const METRONOME_W = 176;
-export const METRONOME_H = 212;
+export const METRONOME_H = 242;
 
 export function metronomeBpmToWeightY(bpm: number, y: number): number {
   const topY = y + 50;
@@ -108,7 +145,9 @@ export function drawMetronomeSurfaceChrome(
     readonly y: number;
     readonly bpm: number;
     readonly isPlaying: boolean;
+    readonly clickEnabled: boolean;
     readonly playheadBeat: number | undefined;
+    readonly standaloneBeat?: number;
     readonly theme: SurfaceTheme;
   },
 ): {
@@ -116,9 +155,11 @@ export function drawMetronomeSurfaceChrome(
   readonly loopBtn: SurfaceButtonDef;
   readonly minusBtn: SurfaceButtonDef;
   readonly plusBtn: SurfaceButtonDef;
+  readonly clickBtn: SurfaceButtonDef;
+  readonly tapBtn: SurfaceButtonDef;
   readonly weightRect: { x: number; y: number; w: number; h: number };
 } {
-  const { x, y, bpm, isPlaying, playheadBeat, theme } = opts;
+  const { x, y, bpm, isPlaying, clickEnabled, playheadBeat, standaloneBeat, theme } = opts;
 
   // Clean geometric surface shell
   rec.beginPath();
@@ -161,10 +202,11 @@ export function drawMetronomeSurfaceChrome(
     rec.stroke();
   }
 
-  // Swinging pendulum rod (swings smoothly at beat phase when playing)
+  // Swinging pendulum rod (swings smoothly at beat phase when playing OR when standalone click is active)
   const pivotY = y + 138;
-  const angle =
-    isPlaying && playheadBeat !== undefined ? Math.sin(playheadBeat * Math.PI) * 0.42 : 0;
+  const activeBeat = isPlaying ? playheadBeat : clickEnabled ? standaloneBeat : undefined;
+  const swinging = activeBeat !== undefined;
+  const angle = swinging ? Math.sin(activeBeat * Math.PI) * 0.42 : 0;
   const rodLen = 96;
   const tipX = cx + Math.sin(angle) * rodLen;
   const tipY = pivotY - Math.cos(angle) * rodLen;
@@ -172,7 +214,7 @@ export function drawMetronomeSurfaceChrome(
   rec.beginPath();
   rec.moveTo(cx, pivotY);
   rec.lineTo(tipX, tipY);
-  rec.strokeStyle = isPlaying ? theme.playingCol : theme.accentCol;
+  rec.strokeStyle = swinging ? theme.playingCol : theme.accentCol;
   rec.lineWidth = 2.6;
   rec.stroke();
 
@@ -242,8 +284,27 @@ export function drawMetronomeSurfaceChrome(
     label: "+",
     ariaLabel: "Increase tempo BPM",
   };
+  const clickBtn: SurfaceButtonDef = {
+    id: "metronome-click",
+    x: x + 10,
+    y: y + 208,
+    w: 88,
+    h: 24,
+    label: clickEnabled ? "🔔 Click On" : "🔕 Click",
+    ariaLabel: clickEnabled ? "Turn metronome click off" : "Turn metronome click on",
+    active: clickEnabled,
+  };
+  const tapBtn: SurfaceButtonDef = {
+    id: "metronome-tap",
+    x: x + 102,
+    y: y + 208,
+    w: 64,
+    h: 24,
+    label: "Tap BPM",
+    ariaLabel: "Tap tempo",
+  };
 
-  return { playBtn, loopBtn, minusBtn, plusBtn, weightRect };
+  return { playBtn, loopBtn, minusBtn, plusBtn, clickBtn, tapBtn, weightRect };
 }
 
 export const INST_RACK_W = 176;
@@ -337,6 +398,7 @@ export function computeScoreTopBarButtons(opts: {
   readonly canRedo: boolean;
   readonly namingSystem: NamingSystem;
   readonly showStaffLabels: boolean;
+  readonly showInstrumentLabels: boolean;
   readonly openSurfaceCard: "songs" | "export" | null;
   readonly dark: boolean;
 }): SurfaceButtonDef[] {
@@ -350,6 +412,7 @@ export function computeScoreTopBarButtons(opts: {
     canRedo,
     namingSystem,
     showStaffLabels,
+    showInstrumentLabels,
     openSurfaceCard,
     dark,
   } = opts;
@@ -360,12 +423,12 @@ export function computeScoreTopBarButtons(opts: {
 
   // Mode tabs on left
   const modes: readonly [StudioMode, string, number][] = [
-    ["compose", "Compose", 66],
-    ["practice", "Practice", 60],
-    ["find", "Find", 42],
-    ["ear", "Ear", 36],
-    ["rhythm", "Rhythm", 56],
-    ["scales", "Scales", 52],
+    ["compose", "Compose", 64],
+    ["practice", "Practice", 58],
+    ["find", "Find", 40],
+    ["ear", "Ear", 34],
+    ["rhythm", "Rhythm", 54],
+    ["scales", "Scales", 50],
   ];
   for (const [id, label, bw] of modes) {
     buttons.push({
@@ -381,12 +444,12 @@ export function computeScoreTopBarButtons(opts: {
     cx += bw + 3;
   }
 
-  cx += 8;
+  cx += 6;
   // View mode tabs
   const views: readonly [ScoreViewMode, string, number][] = [
-    ["staff", "Staff", 44],
-    ["piano-roll", "Roll", 38],
-    ["overlay", "Overlay", 56],
+    ["staff", "Staff", 42],
+    ["piano-roll", "Roll", 36],
+    ["overlay", "Overlay", 54],
   ];
   for (const [vid, label, bw] of views) {
     buttons.push({
@@ -411,49 +474,56 @@ export function computeScoreTopBarButtons(opts: {
     active?: boolean;
     disabled?: boolean;
   }[] = [
-    { id: "surface-undo", label: "↶", ariaLabel: "Undo (Ctrl/Cmd+Z)", w: 28, disabled: !canUndo },
+    { id: "surface-undo", label: "↶", ariaLabel: "Undo (Ctrl/Cmd+Z)", w: 26, disabled: !canUndo },
     {
       id: "surface-redo",
       label: "↷",
       ariaLabel: "Redo (Ctrl/Cmd+Shift+Z)",
-      w: 28,
+      w: 26,
       disabled: !canRedo,
     },
     {
       id: "surface-songs",
       label: "Songs",
       ariaLabel: "Open Songbook and Import",
-      w: 54,
+      w: 50,
       active: openSurfaceCard === "songs",
     },
     {
       id: "surface-export",
       label: "Export",
       ariaLabel: "Open Export options",
-      w: 54,
+      w: 50,
       active: openSurfaceCard === "export",
     },
     {
       id: "surface-naming",
       label: namingSystem === "solfege" ? "Do" : "C",
       ariaLabel: "Toggle Letters and Solfege naming",
-      w: 32,
+      w: 28,
       active: namingSystem === "solfege",
     },
     {
       id: "surface-staff-labels",
       label: "Lbl",
       ariaLabel: "Toggle staff note labels",
-      w: 34,
+      w: 32,
       active: showStaffLabels,
+    },
+    {
+      id: "surface-inst-labels",
+      label: "Inst",
+      ariaLabel: "Toggle instrument hole and note labels",
+      w: 34,
+      active: showInstrumentLabels,
     },
     {
       id: "surface-theme",
       label: dark ? "☀" : "☾",
       ariaLabel: "Toggle light and dark theme",
-      w: 28,
+      w: 26,
     },
-    { id: "surface-fit", label: "Fit", ariaLabel: "Fit canvas view", w: 32 },
+    { id: "surface-fit", label: "Fit", ariaLabel: "Fit canvas view", w: 30 },
   ];
 
   let rx = x + w - 10;
@@ -747,16 +817,29 @@ export function drawTrainerSurfaceChromeAndButtons(
   return buttons;
 }
 
+export interface SongbookCandidateItem {
+  readonly id: string;
+  readonly label: string;
+  readonly noteCount: number;
+}
+
 export function drawSongbookSurfaceChromeAndButtons(
   rec: RecordingContext,
   x: number,
   y: number,
   theme: SurfaceTheme,
+  opts?: {
+    readonly candidates?: readonly SongbookCandidateItem[];
+    readonly selectedCandidateId?: string;
+  },
 ): SurfaceButtonDef[] {
   const entries = Object.entries(SONGS);
-  const w = 248;
+  const candidates = (opts?.candidates ?? []).slice(0, 6);
+  const hasMultiTracks = candidates.length > 1;
+  const w = 260;
   const rowH = 26;
-  const h = 76 + entries.length * (rowH + 3);
+  const tracksBlockH = hasMultiTracks ? 56 + candidates.length * (rowH + 3) : 0;
+  const h = 76 + tracksBlockH + entries.length * (rowH + 3);
 
   rec.beginPath();
   rec.roundRect(x, y, w, h, 12);
@@ -791,11 +874,45 @@ export function drawSongbookSurfaceChromeAndButtons(
     },
   ];
 
+  let cy = y + 68;
+  if (hasMultiTracks) {
+    rec.font = `700 10px ${FONT}`;
+    rec.fillStyle = theme.mutedCol;
+    rec.fillText(`IMPORTED TRACKS (${candidates.length})`, x + 12, cy + 10);
+    cy += 16;
+    buttons.push({
+      id: "songbook-load-all",
+      x: x + 10,
+      y: cy,
+      w: w - 20,
+      h: 26,
+      label: `+ Load All ${candidates.length} Tracks as Parts`,
+      ariaLabel: "Load all imported tracks as stacked parts",
+      active: true,
+    });
+    cy += 32;
+    for (const cand of candidates) {
+      const shortTitle = cand.label.length > 22 ? `${cand.label.slice(0, 21)}…` : cand.label;
+      buttons.push({
+        id: `songbook-cand:${cand.id}`,
+        x: x + 10,
+        y: cy,
+        w: w - 20,
+        h: rowH,
+        label: `${shortTitle} (${cand.noteCount})`,
+        ariaLabel: `Select track ${cand.label}`,
+        active: opts?.selectedCandidateId === cand.id,
+      });
+      cy += rowH + 3;
+    }
+    cy += 6;
+  }
+
   entries.forEach(([key, song], idx) => {
     buttons.push({
       id: `songbook-load:${key}`,
       x: x + 10,
-      y: y + 68 + idx * (rowH + 3),
+      y: cy + idx * (rowH + 3),
       w: w - 20,
       h: rowH,
       label: `♫ ${song.title}`,

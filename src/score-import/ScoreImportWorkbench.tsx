@@ -160,6 +160,8 @@ function syncSelectionAfterEdit(
 const player = new PlaybackEngine();
 
 export function ScoreImportWorkbench() {
+  const [importedProject, setImportedProject] = useState<Project>();
+  const [selectedCandidateId, setSelectedCandidateId] = useState("");
   const [parts, setParts] = useState<StudioPart[]>([]);
   const [activePartId, setActivePartId] = useState<string>("part-1");
   const historiesRef = useRef<Map<string, EditorCommandHistory>>(new Map());
@@ -187,10 +189,10 @@ export function ScoreImportWorkbench() {
   const [namingSystem, setNamingSystem] = useState<NamingSystem>(() =>
     localStorage.getItem("harmonica-note-naming") === "solfege" ? "solfege" : "letters",
   );
-  const [showHoleNumbers] = useState<boolean>(
+  const [showHoleNumbers, setShowHoleNumbers] = useState<boolean>(
     () => localStorage.getItem("harmonica-show-hole-numbers") !== "false",
   );
-  const [showNoteNames] = useState<boolean>(
+  const [showNoteNames, setShowNoteNames] = useState<boolean>(
     () => localStorage.getItem("harmonica-show-note-names") !== "false",
   );
   const [showStaffLabels, setShowStaffLabels] = useState<boolean>(
@@ -252,6 +254,8 @@ export function ScoreImportWorkbench() {
       const cand =
         imported.candidates.find((c) => c.id === (candidateId || imported.selectedCandidateId)) ??
         imported.candidates[0];
+      setImportedProject(imported);
+      setSelectedCandidateId(cand?.id ?? "");
       if (!cand) return;
       const editable = createEditableArrangementFromCandidate(imported, cand.id);
       const partId = "part-1";
@@ -273,6 +277,55 @@ export function ScoreImportWorkbench() {
       const firstEv = editable.arrangement.events[0];
       setSelection(firstEv ? selectSingleEvent(firstEv.id) : { selectedIds: [] });
       setRevisionTick((t) => t + 1);
+    },
+    [stopPlayback],
+  );
+
+  const loadAllCandidatesAsParts = useCallback(
+    (imported: Project) => {
+      stopPlayback();
+      const nonEmpty = imported.candidates
+        .filter((c) => (c.metrics.noteCount ?? 0) > 0)
+        .slice(0, 6);
+      if (nonEmpty.length === 0) return;
+      const defaultOrder: PortableInstrumentId[] = [
+        "harmonica-c12",
+        "melodica-37",
+        "kalimba-41c",
+        "pontic-lyra",
+        "harmonica-c10",
+        "midi-keyboard",
+      ];
+      const nextMap = new Map<string, EditorCommandHistory>();
+      const nextParts: StudioPart[] = [];
+      const nextInstIds: PortableInstrumentId[] = [];
+      nonEmpty.forEach((cand, idx) => {
+        const editable = createEditableArrangementFromCandidate(imported, cand.id);
+        const partId = `part-${idx + 1}`;
+        const instId = defaultOrder[idx % defaultOrder.length]!;
+        nextMap.set(partId, new EditorCommandHistory(editable));
+        if (!nextInstIds.includes(instId)) nextInstIds.push(instId);
+        nextParts.push({
+          id: partId,
+          label: cand.label ? cand.label.slice(0, 22) : `Part ${idx + 1}`,
+          color: PART_COLORS[idx % PART_COLORS.length]!,
+          instrumentId: instId,
+          muted: false,
+          project: editable,
+        });
+      });
+      historiesRef.current = nextMap;
+      nextPartSeqRef.current = nextParts.length + 1;
+      setImportedProject(imported);
+      setSelectedCandidateId(nonEmpty[0]!.id);
+      setParts(nextParts);
+      setActivePartId(nextParts[0]!.id);
+      setActiveInstrumentIds(nextInstIds);
+      setPlaybackInstrumentId(nextParts[0]!.instrumentId);
+      const firstEv = nextParts[0]!.project.arrangement.events[0];
+      setSelection(firstEv ? selectSingleEvent(firstEv.id) : { selectedIds: [] });
+      setRevisionTick((t) => t + 1);
+      setStatusMessage(`Loaded ${nextParts.length} tracks as stacked Parts`);
     },
     [stopPlayback],
   );
@@ -308,9 +361,20 @@ export function ScoreImportWorkbench() {
         color: p.color,
         instrumentId: p.instrumentId,
         muted: anySolo ? !p.solo : p.muted,
+        solo: Boolean(p.solo),
         arrangement: p.project.arrangement,
       })),
     [anySolo, parts],
+  );
+
+  const importedCandidates = useMemo(
+    () =>
+      (importedProject?.candidates ?? []).map((c) => ({
+        id: c.id,
+        label: c.label,
+        noteCount: c.metrics.noteCount ?? 0,
+      })),
+    [importedProject],
   );
 
   const activeInstrument = useMemo(
@@ -1137,6 +1201,8 @@ export function ScoreImportWorkbench() {
             showStaffLabels={showStaffLabels}
             practiceVisualState={practiceController.state.visualState}
             practiceController={practiceController}
+            importedCandidates={importedCandidates}
+            selectedCandidateId={selectedCandidateId}
             canUndo={Boolean(activeHistory?.canUndo)}
             canRedo={Boolean(activeHistory?.canRedo)}
             loopEnabled={loopEnabled}
@@ -1151,6 +1217,11 @@ export function ScoreImportWorkbench() {
             onChangeViewMode={setViewMode}
             onToggleNaming={() => setNamingSystem((n) => (n === "letters" ? "solfege" : "letters"))}
             onToggleStaffLabels={() => setShowStaffLabels((v) => !v)}
+            onToggleInstrumentLabels={() => {
+              const next = !(showHoleNumbers || showNoteNames);
+              setShowHoleNumbers(next);
+              setShowNoteNames(next);
+            }}
             onToggleTheme={handleToggleTheme}
             onAddPart={() => void handleAddPart()}
             onTogglePartMute={handleTogglePartMute}
@@ -1158,6 +1229,12 @@ export function ScoreImportWorkbench() {
             onRemovePart={handleRemovePart}
             onOpenFilePicker={() => fileInputRef.current?.click()}
             onLoadSongKey={handleLoadSongKey}
+            onSelectCandidate={(candId) => {
+              if (importedProject) loadEditableProject(importedProject, candId);
+            }}
+            onLoadAllCandidates={() => {
+              if (importedProject) loadAllCandidatesAsParts(importedProject);
+            }}
             onExportFormat={handleExportFormat}
             onToggleInstrument={handleToggleInstrument}
             onSelectPlaybackInstrument={handleSelectPlaybackInstrument}
