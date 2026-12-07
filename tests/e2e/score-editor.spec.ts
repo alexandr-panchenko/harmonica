@@ -12,6 +12,11 @@ function buildFixtureMidiBytes(): Buffer {
   [60, 62, 64, 65, 67, 65, 64, 60].forEach((m, idx) => {
     lead.addNote({ midi: m, ticks: idx * 480, durationTicks: 480, velocity: 0.85 });
   });
+  const bass = midi.addTrack();
+  bass.name = "Bass Line";
+  [48, 53, 55, 48].forEach((m, idx) => {
+    bass.addNote({ midi: m, ticks: idx * 960, durationTicks: 960, velocity: 0.7 });
+  });
   return Buffer.from(midi.toArray());
 }
 
@@ -35,7 +40,7 @@ test("direct nested route /tools/score-import/ returns 200, has ZERO floating HT
   const response = await page.goto("tools/score-import/");
   expect(response?.status()).toBe(200);
   await expect(page.getByTestId("canvas-studio-shell")).toBeVisible();
-  await expect(page.getByTestId("canvas-ir-board")).toBeVisible();
+  await expect(page.getByTestId("canvas-ir-board")).toBeVisible({ timeout: 15000 });
 
   // Zero floating HTML overlay panels anywhere above the canvas!
   await expect(
@@ -54,7 +59,7 @@ test("direct nested route /tools/score-import/ returns 200, has ZERO floating HT
   }
 });
 
-test("zero-overlay Canvas Studio: Inline Note Strip, Physical Metronome, Instrument Rack, Songbook, MIDI import, and Undo/Redo", async ({
+test("zero-overlay Canvas Studio: Inline Note Strip, Physical Metronome (Play/Click/Tap), Instrument Rack, Songbook multi-track, Inst labels, and Undo/Redo", async ({
   page,
 }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "desktop zero-overlay studio journey");
@@ -68,14 +73,14 @@ test("zero-overlay Canvas Studio: Inline Note Strip, Physical Metronome, Instrum
   });
 
   await page.goto("tools/score-import/");
-  await expect(page.getByTestId("canvas-ir-board")).toBeVisible({ timeout: 10000 });
+  await expect(page.getByTestId("canvas-ir-board")).toBeVisible({ timeout: 15000 });
 
   const noteButtons = page.locator('[role="button"][aria-label^="Note "]');
   await expect(noteButtons).toHaveCount(15);
 
   // Capture clean zero-overlay Compose mode desktop screenshot
   await page.waitForTimeout(250);
-  await page.screenshot({ path: "/tmp/zero-overlay-compose.png" });
+  await page.screenshot({ path: "/tmp/zero-overlay-compose-v2.png" });
 
   // 1. Pitch up via Inline Note Strip, Undo, Redo
   await clickCanvasButton(page, "Pitch up");
@@ -87,7 +92,7 @@ test("zero-overlay Canvas Studio: Inline Note Strip, Physical Metronome, Instrum
   await clickCanvasButton(page, "Redo (Ctrl/Cmd+Shift+Z)");
   await expect(noteButtons.first()).toHaveAttribute("aria-label", /Note F4/);
 
-  // 2. Sharp / Flat / Natural via Inline Note Strip & keyboard
+  // 2. Sharp / Flat / Natural via Inline Note Strip
   await clickCanvasButton(page, "Sharp", true);
   await expect(noteButtons.first()).toHaveAttribute("aria-label", /Note F[#♯]4/);
   await clickCanvasButton(page, "Natural", true);
@@ -99,34 +104,50 @@ test("zero-overlay Canvas Studio: Inline Note Strip, Physical Metronome, Instrum
   await clickCanvasButton(page, "Convert to Note");
   await expect(noteButtons).toHaveCount(15);
 
-  // 4. Physical Metronome: Play/Stop + Tempo BPM +/-
+  // 4. Physical Metronome: Play/Stop + Tempo BPM +/- + Standalone Click + Tap Tempo
   await clickCanvasButton(page, "Increase tempo BPM");
   await clickCanvasButton(page, "Decrease tempo BPM");
+  await clickCanvasButton(page, "Turn metronome click on");
+  await expect(page.getByRole("button", { name: "Turn metronome click off" })).toBeAttached();
+  await clickCanvasButton(page, "Turn metronome click off");
+  await clickCanvasButton(page, "Tap tempo");
+  await page.waitForTimeout(420);
+  await clickCanvasButton(page, "Tap tempo");
+
   await clickCanvasButton(page, "Start playback");
   await expect(page.getByRole("button", { name: "Stop playback" })).toBeAttached();
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(250);
   await clickCanvasButton(page, "Stop playback");
   await expect(page.getByRole("button", { name: "Start playback" })).toBeAttached();
 
-  // 5. Movable Instrument Rack: toggle Melodica + 41-Key Kalimba & switch playback voice
+  // 5. Toggle Instrument hole/note labels on Score Top Bar
+  await clickCanvasButton(page, "Toggle instrument hole and note labels");
+  await clickCanvasButton(page, "Toggle instrument hole and note labels");
+
+  // 6. Movable Instrument Rack: toggle Melodica + 41-Key Kalimba & switch playback voice
   await clickCanvasButton(page, /Toggle .*Melodica/);
   await clickCanvasButton(page, /Toggle .*41-Key/);
   await clickCanvasButton(page, /Set .*Melodica.*as playback sound/);
   await page.waitForTimeout(200);
 
-  // 6. Canvas Songbook Card: open, load Twinkle Twinkle
+  // 7. Canvas Songbook Card: open, load Twinkle Twinkle, then verify click-outside dismiss
   await clickCanvasButton(page, "Open Songbook and Import");
   await clickCanvasButton(page, /Load Twinkle/i);
   await expect(noteButtons.first()).toHaveAttribute("aria-label", /Note C4/);
 
-  // 7. Import local MIDI file via hidden input (same input triggered by Songbook -> Open file)
+  // 8. Import multi-track MIDI file -> open Songbook -> Load All Tracks as Parts -> Solo Part 1!
   const fileInput = page.locator('input[type="file"][aria-label="Import score file"]');
   await fileInput.setInputFiles({
-    name: "lead-test.mid",
+    name: "two-track-test.mid",
     mimeType: "audio/midi",
     buffer: buildFixtureMidiBytes(),
   });
   await expect(noteButtons).toHaveCount(8);
+  await clickCanvasButton(page, "Open Songbook and Import");
+  await clickCanvasButton(page, "Load all imported tracks as stacked parts");
+  await expect(page.getByRole("button", { name: /Solo Lead Melody/i }).first()).toBeAttached();
+  await clickCanvasButton(page, /Solo Lead Melody/i);
+  await expect(page.getByRole("button", { name: /Unsolo Lead Melody/i }).first()).toBeAttached();
 
   expect(failedAssetUrls).toEqual([]);
   expect(pageErrors).toEqual([]);

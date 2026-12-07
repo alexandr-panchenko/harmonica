@@ -92,6 +92,8 @@ import {
   drawSurfacePillButton,
   drawTrainerSurfaceChromeAndButtons,
   metronomeWeightYToBpm,
+  playMetronomeClick,
+  type SongbookCandidateItem,
   type SurfaceButtonDef,
   type SurfaceTheme,
 } from "./studioSurfacesCanvas";
@@ -102,6 +104,7 @@ export interface StudioScorePartView {
   readonly color: string;
   readonly instrumentId: PortableInstrumentId;
   readonly muted: boolean;
+  readonly solo?: boolean;
   readonly arrangement: EditableArrangement;
 }
 
@@ -125,6 +128,8 @@ export interface CanvasStudioBoardProps {
   readonly showStaffLabels?: boolean;
   readonly practiceVisualState?: StudioPracticeVisualState;
   readonly practiceController?: StudioPracticeController;
+  readonly importedCandidates?: readonly SongbookCandidateItem[];
+  readonly selectedCandidateId?: string;
   readonly canUndo?: boolean;
   readonly canRedo?: boolean;
   readonly loopEnabled?: boolean;
@@ -136,6 +141,7 @@ export interface CanvasStudioBoardProps {
   readonly onChangeViewMode?: (mode: ScoreViewMode) => void;
   readonly onToggleNaming?: () => void;
   readonly onToggleStaffLabels?: () => void;
+  readonly onToggleInstrumentLabels?: () => void;
   readonly onToggleTheme?: () => void;
   readonly onAddPart?: () => void;
   readonly onTogglePartMute?: (partId: string) => void;
@@ -143,6 +149,8 @@ export interface CanvasStudioBoardProps {
   readonly onRemovePart?: (partId: string) => void;
   readonly onOpenFilePicker?: () => void;
   readonly onLoadSongKey?: (songKey: string) => void;
+  readonly onSelectCandidate?: (candidateId: string) => void;
+  readonly onLoadAllCandidates?: () => void;
   readonly onExportFormat?: (fmt: "mid" | "xml" | "abc" | "json" | "trainer") => void;
   readonly onToggleInstrument: (instrumentId: PortableInstrumentId) => void;
   readonly onSelectPlaybackInstrument: (instrumentId: PortableInstrumentId) => void;
@@ -270,6 +278,8 @@ export function CanvasStudioBoard({
   showStaffLabels = false,
   practiceVisualState,
   practiceController,
+  importedCandidates,
+  selectedCandidateId,
   canUndo = false,
   canRedo = false,
   loopEnabled = false,
@@ -281,12 +291,16 @@ export function CanvasStudioBoard({
   onChangeViewMode,
   onToggleNaming,
   onToggleStaffLabels,
+  onToggleInstrumentLabels,
   onToggleTheme,
   onAddPart,
   onTogglePartMute,
+  onTogglePartSolo,
   onRemovePart,
   onOpenFilePicker,
   onLoadSongKey,
+  onSelectCandidate,
+  onLoadAllCandidates,
   onExportFormat,
   onToggleInstrument,
   onSelectPlaybackInstrument,
@@ -298,12 +312,46 @@ export function CanvasStudioBoard({
   onExecuteCommand,
   onAuditionNote,
 }: CanvasStudioBoardProps) {
+  const DESK_LAYOUT_KEY = "harmonica-studio-desk-layout-v1";
+  const initialDeskLayout = useMemo(() => {
+    try {
+      const raw = localStorage.getItem(DESK_LAYOUT_KEY);
+      if (raw) {
+        return JSON.parse(raw) as {
+          trayOffset?: { x: number; y: number };
+          scoreOffset?: { x: number; y: number };
+          metronomeOffset?: { x: number; y: number };
+          rackOffset?: { x: number; y: number };
+          trainerOffset?: { x: number; y: number };
+          instOffsets?: Record<string, { x: number; y: number }>;
+        };
+      }
+    } catch {
+      // ignore malformed layout cache
+    }
+    return {};
+  }, []);
+
+  const stageShellRef = useRef<HTMLDivElement | null>(null);
   const [trayAccidental, setTrayAccidental] = useState<"flat" | "natural" | "sharp">("natural");
-  const [metronomeOffset, setMetronomeOffset] = useState({ x: 0, y: 0 });
-  const [rackOffset, setRackOffset] = useState({ x: 0, y: 0 });
-  const [trainerOffset, setTrainerOffset] = useState({ x: 0, y: 0 });
+  const [metronomeOffset, setMetronomeOffset] = useState(
+    () => initialDeskLayout.metronomeOffset ?? { x: 0, y: 0 },
+  );
+  const [rackOffset, setRackOffset] = useState(
+    () => initialDeskLayout.rackOffset ?? { x: 0, y: 0 },
+  );
+  const [trainerOffset, setTrainerOffset] = useState(
+    () => initialDeskLayout.trainerOffset ?? { x: 0, y: 0 },
+  );
   const [openSurfaceCard, setOpenSurfaceCard] = useState<"songs" | "export" | null>(null);
+  const [metronomeClickEnabled, setMetronomeClickEnabled] = useState(false);
+  const [standaloneBeat, setStandaloneBeat] = useState<number | undefined>(undefined);
+  const [hoveredButtonId, setHoveredButtonId] = useState<string | null>(null);
+  const [canvasCursor, setCanvasCursor] = useState<string>("default");
   const surfaceButtonsRef = useRef<SurfaceButtonDef[]>([]);
+  const tapTimesRef = useRef<number[]>([]);
+  const lastClickBeatRef = useRef<number>(-1);
+  const lastStaffNoteClickRef = useRef<{ eventId: string; at: number } | null>(null);
   const [marqueeBox, setMarqueeBox] = useState<{
     surface: "staff" | "piano-roll";
     startX: number;
@@ -420,13 +468,77 @@ export function CanvasStudioBoard({
     [playbackInstrument, selectedEvent],
   );
 
-  const [trayOffset, setTrayOffset] = useState({ x: 0, y: 0 });
-  const [scoreOffset, setScoreOffset] = useState({ x: 0, y: 0 });
-  const [instOffsets, setInstOffsets] = useState<Record<string, { x: number; y: number }>>({});
+  const [trayOffset, setTrayOffset] = useState(
+    () => initialDeskLayout.trayOffset ?? { x: 0, y: 0 },
+  );
+  const [scoreOffset, setScoreOffset] = useState(
+    () => initialDeskLayout.scoreOffset ?? { x: 0, y: 0 },
+  );
+  const [instOffsets, setInstOffsets] = useState<Record<string, { x: number; y: number }>>(
+    () => initialDeskLayout.instOffsets ?? {},
+  );
   const [imageLoadTick, setImageLoadTick] = useState(0);
   const skeuoImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const instHitZonesRef = useRef<readonly TaggedInstrumentHitZone[]>([]);
   const instPillActionsRef = useRef<readonly InstrumentPillActionHit[]>([]);
+
+  // Persist custom desk surface arrangement to localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        DESK_LAYOUT_KEY,
+        JSON.stringify({
+          trayOffset,
+          scoreOffset,
+          metronomeOffset,
+          rackOffset,
+          trainerOffset,
+          instOffsets,
+        }),
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [trayOffset, scoreOffset, metronomeOffset, rackOffset, trainerOffset, instOffsets]);
+
+  // Standalone Physical Metronome pendulum & woodblock click loop (when Click is on and score is not playing)
+  useEffect(() => {
+    if (!metronomeClickEnabled || isPlaying) {
+      setStandaloneBeat(undefined);
+      lastClickBeatRef.current = -1;
+      return;
+    }
+    let raf = 0;
+    const startMs = performance.now();
+    const beatsPerBar = Math.max(1, arrangement.meter.numerator);
+    let lastBeatIdx = -1;
+    const tick = () => {
+      const elapsedSec = (performance.now() - startMs) / 1000;
+      const beat = elapsedSec * (arrangement.tempoQpm / 60);
+      const beatIdx = Math.floor(beat);
+      if (beatIdx !== lastBeatIdx) {
+        lastBeatIdx = beatIdx;
+        playMetronomeClick(beatIdx % beatsPerBar === 0);
+      }
+      setStandaloneBeat(beat);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [metronomeClickEnabled, isPlaying, arrangement.tempoQpm, arrangement.meter.numerator]);
+
+  // Synced woodblock click when score playback is active and Click is enabled
+  useEffect(() => {
+    if (!metronomeClickEnabled || !isPlaying || playheadBeat === undefined) {
+      return;
+    }
+    const beatIdx = Math.floor(playheadBeat);
+    if (beatIdx !== lastClickBeatRef.current) {
+      lastClickBeatRef.current = beatIdx;
+      const beatsPerBar = Math.max(1, arrangement.meter.numerator);
+      playMetronomeClick(beatIdx % beatsPerBar === 0);
+    }
+  }, [metronomeClickEnabled, isPlaying, playheadBeat, arrangement.meter.numerator]);
 
   // Preload standalone transparent skeuomorphic instrument WebP assets once locally
   useEffect(() => {
@@ -1122,6 +1234,7 @@ export function CanvasStudioBoard({
           }
 
           // 2. Drag an engraved Staff note vertically (chromatic pitch or multi-note transpose), horizontally (swap/reorder), or OFF the staff (delete!)
+          // Direct gestures: Alt+click splits in half; rapid double-click toggles Note <-> Rest
           const noteGroup = reversedPath.find(
             (id) => id.startsWith("canvas-note:") && !id.includes("/"),
           );
@@ -1129,6 +1242,26 @@ export function CanvasStudioBoard({
             const evId = stripSystemSuffix(noteGroup.slice("canvas-note:".length));
             const ev = callbacksRef.current.arrangement.events.find((item) => item.id === evId);
             if (!ev) return null;
+
+            if (altKeyHeldRef.current && ev.durationTick >= 240) {
+              callbacksRef.current.onSelectEvent(evId, false);
+              callbacksRef.current.onExecuteCommand({ type: "split-event", eventId: evId });
+              return null;
+            }
+
+            const nowMs = performance.now();
+            const prevClick = lastStaffNoteClickRef.current;
+            if (prevClick && prevClick.eventId === evId && nowMs - prevClick.at < 320) {
+              lastStaffNoteClickRef.current = null;
+              callbacksRef.current.onExecuteCommand({
+                type: "convert-note-rest",
+                eventId: evId,
+                targetKind: ev.kind === "note" ? "rest" : "note",
+              });
+              return null;
+            }
+            lastStaffNoteClickRef.current = { eventId: evId, at: nowMs };
+
             const activeSelectionIds = callbacksRef.current.selectedEventIds;
             const isMultiSelectionDrag =
               !shiftKeyHeldRef.current &&
@@ -1805,12 +1938,29 @@ export function CanvasStudioBoard({
       },
     },
     setup: (b) => {
-      b.viewport.setOptions({ minZoom: 0.45, maxZoom: 2.5 });
-      b.viewport.set({ zoom: 1, x: 24, y: 8 });
+      b.viewport.setOptions({ minZoom: 0.32, maxZoom: 2.5 });
+      const stageW =
+        stageShellRef.current?.clientWidth ||
+        (typeof window !== "undefined" ? window.innerWidth : 1280);
+      const deskTotalW = CARD_WIDTH + 20 + METRONOME_W + 40;
+      const zoom = Math.max(0.35, Math.min(1, (stageW - 16) / deskTotalW));
+      const x = Math.round((stageW - deskTotalW * zoom) / 2 - (CARD_X - 20) * zoom);
+      b.viewport.set({ zoom, x: Math.max(4, x), y: 8 });
     },
   });
 
-  // Expose fit/zoom actions via custom DOM events so the minimal floating toolbar stays decoupled
+  const applyDeskFitViewport = () => {
+    if (!board) return;
+    const stageW =
+      stageShellRef.current?.clientWidth ||
+      (typeof window !== "undefined" ? window.innerWidth : 1280);
+    const deskTotalW = CARD_WIDTH + 20 + METRONOME_W + 40;
+    const zoom = Math.max(0.35, Math.min(1, (stageW - 16) / deskTotalW));
+    const x = Math.round((stageW - deskTotalW * zoom) / 2 - (CARD_X - 20) * zoom);
+    board.viewport.set({ zoom, x: Math.max(4, x), y: 8 });
+  };
+
+  // Expose fit/zoom actions via custom DOM events
   useEffect(() => {
     if (!board) return;
     const onCanvasAction = (event: Event) => {
@@ -1823,7 +1973,12 @@ export function CanvasStudioBoard({
         setRackOffset({ x: 0, y: 0 });
         setTrainerOffset({ x: 0, y: 0 });
         setInstOffsets({});
-        board.viewport.set({ zoom: 1, x: 24, y: 8 });
+        try {
+          localStorage.removeItem(DESK_LAYOUT_KEY);
+        } catch {
+          // ignore
+        }
+        applyDeskFitViewport();
       } else if (detail.action === "zoom-in") {
         board.viewport.zoomAt(1.18, { x: 520, y: 260 });
       } else if (detail.action === "zoom-out") {
@@ -3139,7 +3294,7 @@ export function CanvasStudioBoard({
         board.drawGroup(
           btn.id,
           (rec) => {
-            drawSurfacePillButton(rec, btn, surfTheme);
+            drawSurfacePillButton(rec, btn, surfTheme, hoveredButtonId === btn.id);
           },
           {
             role: "button",
@@ -3178,6 +3333,7 @@ export function CanvasStudioBoard({
         canRedo,
         namingSystem,
         showStaffLabels,
+        showInstrumentLabels: Boolean(showHoleNumbers || showNoteNames),
         openSurfaceCard,
         dark,
       }),
@@ -3223,6 +3379,19 @@ export function CanvasStudioBoard({
           dotColor: p.color,
         });
         px += pw + 3;
+        if (parts.length > 1) {
+          partBtns.push({
+            id: `surface-part-solo:${p.id}`,
+            x: px,
+            y: partsY + 4,
+            w: 22,
+            h: 24,
+            label: "S",
+            ariaLabel: p.solo ? `Unsolo ${p.label}` : `Solo ${p.label}`,
+            active: Boolean(p.solo),
+          });
+          px += 25;
+        }
         partBtns.push({
           id: `surface-part-mute:${p.id}`,
           x: px,
@@ -3363,7 +3532,9 @@ export function CanvasStudioBoard({
           y: metY,
           bpm: arrangement.tempoQpm,
           isPlaying,
+          clickEnabled: metronomeClickEnabled,
           playheadBeat,
+          standaloneBeat,
           theme: surfTheme,
         });
       },
@@ -3399,6 +3570,8 @@ export function CanvasStudioBoard({
         { ...m.loopBtn, active: loopEnabled },
         m.minusBtn,
         m.plusBtn,
+        m.clickBtn,
+        m.tapBtn,
       ]);
     }
 
@@ -3437,14 +3610,17 @@ export function CanvasStudioBoard({
 
     // 7g. Canvas-native Songbook or Export Card (drawn last so it sits on top)
     if (openSurfaceCard === "songs") {
-      const sbX = CARD_X + CARD_WIDTH - 260;
+      const sbX = CARD_X + CARD_WIDTH - 270;
       const sbY = 56;
       let sbBtns: SurfaceButtonDef[] = [];
       nextDynamicIds.add("surface-songbook-bg");
       board.drawGroup(
         "surface-songbook-bg",
         (rec) => {
-          sbBtns = drawSongbookSurfaceChromeAndButtons(rec, sbX, sbY, surfTheme);
+          sbBtns = drawSongbookSurfaceChromeAndButtons(rec, sbX, sbY, surfTheme, {
+            candidates: importedCandidates,
+            selectedCandidateId,
+          });
         },
         { hit: false, role: "presentation", label: "Songbook surface", snap: false },
       );
@@ -3534,6 +3710,11 @@ export function CanvasStudioBoard({
     rackOffset,
     trainerOffset,
     openSurfaceCard,
+    metronomeClickEnabled,
+    standaloneBeat,
+    hoveredButtonId,
+    importedCandidates,
+    selectedCandidateId,
     canUndo,
     canRedo,
     loopEnabled,
@@ -3581,6 +3762,16 @@ export function CanvasStudioBoard({
     if (btnId === "songbook-open-file") {
       setOpenSurfaceCard(null);
       onOpenFilePicker?.();
+      return;
+    }
+    if (btnId === "songbook-load-all") {
+      setOpenSurfaceCard(null);
+      onLoadAllCandidates?.();
+      return;
+    }
+    if (btnId.startsWith("songbook-cand:")) {
+      setOpenSurfaceCard(null);
+      onSelectCandidate?.(btnId.slice("songbook-cand:".length));
       return;
     }
     if (btnId.startsWith("songbook-load:")) {
@@ -3640,6 +3831,10 @@ export function CanvasStudioBoard({
       onToggleStaffLabels?.();
       return;
     }
+    if (btnId === "surface-inst-labels") {
+      onToggleInstrumentLabels?.();
+      return;
+    }
     if (btnId === "surface-theme") {
       onToggleTheme?.();
       return;
@@ -3651,12 +3846,21 @@ export function CanvasStudioBoard({
       setRackOffset({ x: 0, y: 0 });
       setTrainerOffset({ x: 0, y: 0 });
       setInstOffsets({});
-      board?.viewport.set({ zoom: 1, x: 24, y: 8 });
+      try {
+        localStorage.removeItem(DESK_LAYOUT_KEY);
+      } catch {
+        // ignore
+      }
+      applyDeskFitViewport();
       return;
     }
 
     if (btnId.startsWith("surface-part:")) {
       onSelectPart(btnId.slice("surface-part:".length));
+      return;
+    }
+    if (btnId.startsWith("surface-part-solo:")) {
+      onTogglePartSolo?.(btnId.slice("surface-part-solo:".length));
       return;
     }
     if (btnId.startsWith("surface-part-mute:")) {
@@ -3678,6 +3882,28 @@ export function CanvasStudioBoard({
     }
     if (btnId === "metronome-loop") {
       onToggleLoop?.();
+      return;
+    }
+    if (btnId === "metronome-click") {
+      setMetronomeClickEnabled((prev) => !prev);
+      return;
+    }
+    if (btnId === "metronome-tap") {
+      const now = performance.now();
+      playMetronomeClick(true);
+      const recent = tapTimesRef.current.filter((t) => now - t < 2200);
+      recent.push(now);
+      if (recent.length > 5) recent.shift();
+      tapTimesRef.current = recent;
+      if (recent.length >= 2) {
+        let sum = 0;
+        for (let i = 1; i < recent.length; i++) {
+          sum += recent[i]! - recent[i - 1]!;
+        }
+        const avgMs = sum / (recent.length - 1);
+        const tappedBpm = Math.max(40, Math.min(220, Math.round(60000 / avgMs)));
+        onExecuteCommand({ type: "set-metadata", tempoQpm: tappedBpm });
+      }
       return;
     }
     if (btnId === "metronome-bpm-minus") {
@@ -3798,6 +4024,78 @@ export function CanvasStudioBoard({
     }
   };
 
+  const handleStagePointerMove = (ev: React.PointerEvent<HTMLDivElement>) => {
+    if (!board) return;
+    const canvas = ev.currentTarget.querySelector("canvas");
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const world = board.viewport.toWorld({
+      x: ev.clientX - rect.left,
+      y: ev.clientY - rect.top,
+    });
+
+    const sBtns = surfaceButtonsRef.current;
+    for (let i = sBtns.length - 1; i >= 0; i--) {
+      const btn = sBtns[i]!;
+      if (
+        !btn.disabled &&
+        world.x >= btn.x &&
+        world.x <= btn.x + btn.w &&
+        world.y >= btn.y &&
+        world.y <= btn.y + btn.h
+      ) {
+        if (hoveredButtonId !== btn.id) setHoveredButtonId(btn.id);
+        if (canvasCursor !== "pointer") setCanvasCursor("pointer");
+        return;
+      }
+    }
+
+    if (hoveredButtonId !== null) setHoveredButtonId(null);
+
+    // Check Metronome weight slider or drag handles for contextual grab/resize cursor
+    const metX = CARD_X + CARD_WIDTH + 20 + metronomeOffset.x;
+    const metY = 12 + metronomeOffset.y;
+    const rackX = CARD_X + CARD_WIDTH + 20 + rackOffset.x;
+    const rackY = 12 + METRONOME_H + 12 + rackOffset.y;
+    const overWeight =
+      world.x >= metX + METRONOME_W / 2 - 26 &&
+      world.x <= metX + METRONOME_W / 2 + 26 &&
+      world.y >= metY + 42 &&
+      world.y <= metY + 132;
+    if (overWeight) {
+      if (canvasCursor !== "ns-resize") setCanvasCursor("ns-resize");
+      return;
+    }
+    const overDragHeader =
+      (world.x >= metX &&
+        world.x <= metX + METRONOME_W &&
+        world.y >= metY &&
+        world.y <= metY + 26) ||
+      (world.x >= rackX &&
+        world.x <= rackX + INST_RACK_W &&
+        world.y >= rackY &&
+        world.y <= rackY + 26) ||
+      (world.x >= scoreCardX &&
+        world.x <= scoreCardX + CARD_WIDTH &&
+        world.y >= scoreCardY &&
+        world.y <= scoreCardY + TITLE_BAR_H);
+    if (overDragHeader) {
+      if (canvasCursor !== "grab") setCanvasCursor("grab");
+      return;
+    }
+
+    // Check instrument interactive hit zones
+    for (let i = instHitZonesRef.current.length - 1; i >= 0; i--) {
+      const z = instHitZonesRef.current[i]!;
+      if (world.x >= z.x && world.x <= z.x + z.w && world.y >= z.y && world.y <= z.y + z.h) {
+        if (canvasCursor !== "pointer") setCanvasCursor("pointer");
+        return;
+      }
+    }
+
+    if (canvasCursor !== "default") setCanvasCursor("default");
+  };
+
   const handleStagePointerDownCapture = (ev: React.PointerEvent<HTMLDivElement>) => {
     if (ev.button !== 0 || !board) return;
     const canvas = ev.currentTarget.querySelector("canvas");
@@ -3823,6 +4121,11 @@ export function CanvasStudioBoard({
         handleSurfaceButtonClick(btn.id);
         return;
       }
+    }
+
+    // Click outside an open Songbook/Export card dismisses it cleanly
+    if (openSurfaceCard) {
+      setOpenSurfaceCard(null);
     }
 
     // 1. Check floating instrument pill action buttons (🔊 playback voice / × remove instrument)
@@ -3897,8 +4200,15 @@ export function CanvasStudioBoard({
 
   return (
     <div
+      ref={stageShellRef}
       className="canvas-studio-stage-shell"
       data-testid="canvas-studio-shell"
+      style={{ cursor: canvasCursor }}
+      onPointerMove={handleStagePointerMove}
+      onPointerLeave={() => {
+        setHoveredButtonId(null);
+        setCanvasCursor("default");
+      }}
       onPointerDownCapture={handleStagePointerDownCapture}
     >
       <BoardStage refs={refs} className="canvas-studio-board-stage" />
