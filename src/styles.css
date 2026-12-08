@@ -8,16 +8,26 @@
     "Segoe UI",
     sans-serif;
   color-scheme: light;
-  --mode-find-dark: #1b5293;
-  --mode-find-light: #dce9ff;
-  --mode-score-dark: #005d66;
-  --mode-score-light: #c1f1f5;
-  --mode-ear-dark: #6c3e79;
-  --mode-ear-light: #f9e0fe;
-  --mode-rhythm-dark: #654b18;
-  --mode-rhythm-light: #f9e5c6;
-  --mode-guided-dark: #255b2c;
-  --mode-guided-light: #d2f0d2;
+  --mode-find-dark: #2867a5;
+  --mode-find-light: #eaf1ff;
+  --mode-find-dark-accent: #9cc4ff;
+  --mode-find-dark-fill: #2e3d52;
+  --mode-score-dark: #007066;
+  --mode-score-light: #ddf6f1;
+  --mode-score-dark-accent: #59d5c4;
+  --mode-score-dark-fill: #1d423c;
+  --mode-ear-dark: #844f93;
+  --mode-ear-light: #faedfc;
+  --mode-ear-dark-accent: #e8acf7;
+  --mode-ear-dark-fill: #47364b;
+  --mode-rhythm-dark: #815b1a;
+  --mode-rhythm-light: #fbefe0;
+  --mode-rhythm-dark-accent: #e6b873;
+  --mode-rhythm-dark-fill: #463925;
+  --mode-guided-dark: #2f7031;
+  --mode-guided-light: #e7f4e5;
+  --mode-guided-dark-accent: #8ed18a;
+  --mode-guided-dark-fill: #2d402c;
   --canvas: #f6f4ef;
   --surface-1: #fffdf9;
   --surface-2: #f0eee8;
@@ -28,10 +38,10 @@
   --border-subtle: #d9d7d0;
   --border-strong: #8a8e88;
   --shadow: 0 14px 35px rgb(45 47 44 / 10%);
-  --focus-ring: #155eb5;
-  --success: #267147;
-  --warning: #805b08;
-  --error: #a33a32;
+  --focus-ring: #2867a5;
+  --success: #2f7031;
+  --warning: #815b1a;
+  --error: #a63f45;
   --mode-accent: var(--mode-find-dark);
   --mode-tint: var(--mode-find-light);
 }
@@ -48,12 +58,12 @@
   --border-subtle: #454943;
   --border-strong: #7a7f77;
   --shadow: 0 16px 38px rgb(0 0 0 / 25%);
-  --focus-ring: #9bc7ff;
-  --success: #89d5a6;
-  --warning: #e8c36b;
-  --error: #ffaaa2;
-  --mode-accent: var(--mode-find-light);
-  --mode-tint: #28384d;
+  --focus-ring: #9cc4ff;
+  --success: #8ed18a;
+  --warning: #e6b873;
+  --error: #ffa9a7;
+  --mode-accent: var(--mode-find-dark-accent);
+  --mode-tint: var(--mode-find-dark-fill);
 }
 
 * {
@@ -143,28 +153,28 @@ pre {
   --mode-tint: var(--mode-guided-light);
 }
 :root[data-theme="dark"] .mode-find {
-  --mode-accent: var(--mode-find-light);
-  --mode-tint: #28384d;
+  --mode-accent: var(--mode-find-dark-accent);
+  --mode-tint: var(--mode-find-dark-fill);
 }
 :root[data-theme="dark"] .mode-score {
-  --mode-accent: var(--mode-score-light);
-  --mode-tint: #213c3e;
+  --mode-accent: var(--mode-score-dark-accent);
+  --mode-tint: var(--mode-score-dark-fill);
 }
 :root[data-theme="dark"] .mode-song {
-  --mode-accent: var(--mode-score-light);
-  --mode-tint: #213c3e;
+  --mode-accent: var(--mode-score-dark-accent);
+  --mode-tint: var(--mode-score-dark-fill);
 }
 :root[data-theme="dark"] .mode-ear {
-  --mode-accent: var(--mode-ear-light);
-  --mode-tint: #443247;
+  --mode-accent: var(--mode-ear-dark-accent);
+  --mode-tint: var(--mode-ear-dark-fill);
 }
 :root[data-theme="dark"] .mode-rhythm {
-  --mode-accent: var(--mode-rhythm-light);
-  --mode-tint: #463a27;
+  --mode-accent: var(--mode-rhythm-dark-accent);
+  --mode-tint: var(--mode-rhythm-dark-fill);
 }
 :root[data-theme="dark"] .mode-guided {
-  --mode-accent: var(--mode-guided-light);
-  --mode-tint: #2c402d;
+  --mode-accent: var(--mode-guided-dark-accent);
+  --mode-tint: var(--mode-guided-dark-fill);
 }
 
 /* Shared header and controls */

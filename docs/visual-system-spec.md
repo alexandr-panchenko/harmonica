@@ -21,43 +21,44 @@ The immediate goal is to remove the existing black/neon presentation and replace
 
 ---
 
-## 2. CIELAB/LCh palette model
+## 2. Shared Canvas IR palette alignment (CIELAB/LCh)
 
-Use the CIE L\*a\*b\* colour space expressed as LCh(ab) for palette construction. Hues should be chosen perceptually rather than by selecting unrelated hex values.
+Harmonica aligns its light and dark theme pairs with the shared [Canvas IR color standard](https://github.com/AnimaticML/canvas-ir/blob/main/docs/color-pairs.md) (v1 reference values constructed in CIELAB/CIELCh with D50-to-D65 adaptation). The shared hue family names (`blue`, `teal`, `plum`, `amber`, `green`, `red`, `violet`, etc.) carry no application meaning on their own; Harmonica assigns them to product roles in [`src/design/palette.ts`](../src/design/palette.ts) and routes both the trainer CSS tokens and Canvas Studio / Toolkit chrome through the same resolved theme.
 
-The five accent families correspond to the five current modes:
+### 2.1 Learning-mode hue assignments
 
-| Mode | Hue family | Initial LCh(ab) hue band |
-| --- | --- | ---: |
-| Find a note | blue / cobalt | 250°–285° |
-| Play the score | cyan / teal | 190°–220° |
-| Play by ear | violet / purple | 300°–330° |
-| Rhythm training | amber / ochre | 65°–90° |
-| Learn a song | green | 125°–155° |
+| Mode | Canvas IR family | Hue | Light foreground / fill | Dark foreground / fill |
+| --- | --- | ---: | --- | --- |
+| Find a note (`find`) | `blue` | 265° | `#2867a5` / `#eaf1ff` (5.18:1) | `#9cc4ff` / `#2e3d52` (6.17:1) |
+| Play the score / Song (`score`) | `teal` | 184° | `#007066` / `#ddf6f1` (5.28:1) | `#59d5c4` / `#1d423c` (6.19:1) |
+| Play by ear (`ear`) | `plum` | 318° | `#844f93` / `#faedfc` (5.28:1) | `#e8acf7` / `#47364b` (6.15:1) |
+| Rhythm training (`rhythm`) | `amber` | 75° | `#815b1a` / `#fbefe0` (5.38:1) | `#e6b873` / `#463925` (6.13:1) |
+| Learn / Guided / Scales (`guided`) | `green` | 139° | `#2f7031` / `#e7f4e5` (5.30:1) | `#8ed18a` / `#2d402c` (6.19:1) |
 
-These bands are a starting constraint, not permission to use arbitrary saturated colours. Choose one stable hue per family after rendering comparisons. Preserve that hue between its light and dark versions; adjust lightness and, where required by gamut, chroma.
+### 2.2 Product cues & Canvas Studio role assignments
 
-### 2.1 Required pair per hue
+| Product role | Canvas IR family | Usage |
+| --- | --- | --- |
+| Selection & Focus | `blue` | Keyboard focus ring, active note selection, active Canvas Studio buttons & handles |
+| Playback & Success | `green` | Live playhead, playing note highlight, in-tune needle, hit/completion feedback |
+| Target & Warning | `amber` | Practice/Find target cue, hover highlight, off-center tuning cue, warning banner |
+| Out-of-range & Error | `red` | Out-of-range note warning, wrong-note cue, error status |
+| Expression & Phrase Stretch | `violet` | Phrase time-stretch handle, velocity lane & dynamic cues |
+| Multi-part Track Lanes | `blue`, `green`, `amber`, `violet`, `red` | Part indicator dots and active-lane edge markers (resolved per active theme) |
 
-Each family must produce at least:
+Score and arrangement data, authored musical content, notation layout, and audio/pitch behavior remain completely independent of theme. Explicit labels, symbols, and notation cues are retained wherever color carries meaning.
+
+### 2.3 Required CSS tokens per mode
+
+Each learning mode exposes both light and dark pairs as CSS custom properties:
 
 ```css
---mode-find-dark
---mode-find-light
---mode-score-dark
---mode-score-light
---mode-ear-dark
---mode-ear-light
---mode-rhythm-dark
---mode-rhythm-light
---mode-guided-dark
---mode-guided-light
+--mode-find-dark / --mode-find-light / --mode-find-dark-accent / --mode-find-dark-fill
+--mode-score-dark / --mode-score-light / --mode-score-dark-accent / --mode-score-dark-fill
+--mode-ear-dark / --mode-ear-light / --mode-ear-dark-accent / --mode-ear-dark-fill
+--mode-rhythm-dark / --mode-rhythm-light / --mode-rhythm-dark-accent / --mode-rhythm-dark-fill
+--mode-guided-dark / --mode-guided-light / --mode-guided-dark-accent / --mode-guided-dark-fill
 ```
-
-The pair is reversible:
-
-- dark token can be text/icon/border on the light token;
-- light token can be text/icon/border on the dark token.
 
 ### 2.2 Contrast requirements
 

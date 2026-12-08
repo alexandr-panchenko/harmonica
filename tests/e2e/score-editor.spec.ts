@@ -288,20 +288,71 @@ test("unified Trainer & Analog Needle Tuner Surface works across Practice, Find,
   expect(pageErrors).toEqual([]);
 });
 
-test("phone zero-overlay Canvas Studio keeps viewport overflow-free", async ({
+test("Canvas Studio Light, Dark, and System themes recolor cleanly without altering unsaved arrangement or selected note", async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "desktop theme verification");
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("tools/score-import/");
+  await expect(page.getByTestId("canvas-ir-board")).toBeVisible({ timeout: 15000 });
+
+  // 1. System follows browser colorScheme dynamically when preference is system
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+
+  // 2. Make an unsaved edit (raise Note #1 from E4 -> F4) and verify theme toggle preserves it
+  const noteButtons = page.locator('[role="button"][aria-label^="Note "]');
+  await clickCanvasButton(page, "Pitch up");
+  await expect(noteButtons.first()).toHaveAttribute("aria-label", /Note F4/);
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: "/tmp/issue30-studio-light.png" });
+
+  // Toggle explicitly to Dark mode via Score Top Bar
+  await clickCanvasButton(page, "Toggle light and dark theme");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(noteButtons.first()).toHaveAttribute("aria-label", /Note F4/);
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: "/tmp/issue30-studio-dark.png" });
+
+  // Explicit dark override survives reload even when browser prefers light
+  await page.reload({ waitUntil: "load" });
+  await expect(page.getByTestId("canvas-ir-board")).toBeVisible({ timeout: 15000 });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+  // Toggle back to Light cleanly
+  await clickCanvasButton(page, "Toggle light and dark theme");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+});
+
+test("phone zero-overlay Canvas Studio keeps viewport overflow-free in Light and Dark themes", async ({
   page,
 }, testInfo) => {
   test.skip(testInfo.project.name !== "mobile", "phone viewport check");
+  await page.emulateMedia({ colorScheme: "light" });
   await page.goto("tools/score-import/");
-  await expect(page.getByTestId("canvas-ir-board")).toBeVisible();
+  await expect(page.getByTestId("canvas-ir-board")).toBeVisible({ timeout: 15000 });
   await expect(
     page.locator(
       ".canvas-studio-topbar, .studio-parts-bar, .canvas-floating-edit-pill, .canvas-instrument-dock, .studio-practice-dock",
     ),
   ).toHaveCount(0);
+  await page.screenshot({ path: "/tmp/issue30-phone-light.png" });
 
-  const overflow = await page.evaluate(
+  const overflowLight = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   );
-  expect(overflow).toBeLessThanOrEqual(1);
+  expect(overflowLight).toBeLessThanOrEqual(1);
+
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: "/tmp/issue30-phone-dark.png" });
+
+  const overflowDark = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflowDark).toBeLessThanOrEqual(1);
 });

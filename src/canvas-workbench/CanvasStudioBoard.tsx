@@ -4,6 +4,7 @@ import { fillFitted, fixedTheme, snapControls, snapSettings } from "@canvas-ir/t
 import { BoardStage, useBoard } from "@canvas-ir/toolkit/react";
 import type { PlaybackVoiceFamily } from "../audio/PlaybackEngine";
 import { useWebMidi } from "../audio/useWebMidi";
+import { resolveStudioTheme } from "../design/palette";
 import { drawPortableInstrumentToCanvasIr } from "../instruments/instrumentCanvasRenderer";
 import {
   getPortableInstrumentProfile,
@@ -785,21 +786,17 @@ export function CanvasStudioBoard({
     onAuditionNote,
   };
 
+  const studioTheme = useMemo(() => resolveStudioTheme(dark ? "dark" : "light"), [dark]);
+  const studioThemeRef = useRef(studioTheme);
+  studioThemeRef.current = studioTheme;
+
   const snapRef = useRef(snapControls());
 
   const { refs, board } = useBoard({
     board: {
-      theme: fixedTheme({
-        bg: dark ? "#161817" : "#f3f1ec",
-        panel: dark ? "#202321" : "#ffffff",
-        text: dark ? "#f4f2ec" : "#1f2421",
-        muted: dark ? "#a6aaa3" : "#5e6560",
-        border: dark ? "#3f4540" : "#d5d2c8",
-        accent: dark ? "#8ec0ff" : "#1b5293",
-        hover: "#f59e0b",
-      }),
+      theme: fixedTheme(studioTheme.toolkit),
       renderer: () => ({
-        background: dark ? "#161817" : "#f3f1ec",
+        background: studioThemeRef.current.canvasBg,
         images: (src: string) => skeuoImagesRef.current.get(src),
       }),
       snap: () => snapSettings(snapRef.current),
@@ -1995,20 +1992,28 @@ export function CanvasStudioBoard({
 
     const instCardY = scoreCardY + scoreCardH + (isComposeMode && selectedEvent ? 52 : CARD_GAP);
 
-    const cardBg = dark ? "#202321" : "#ffffff";
-    const headerBg = dark ? "#272b28" : "#f7f5f0";
-    const borderCol = dark ? "#3f4540" : "#d5d2c8";
-    const subtleGrid = dark ? "#2c302d" : "#e2dfd6";
-    const textCol = dark ? "#f4f2ec" : "#1f2421";
-    const mutedCol = dark ? "#a6aaa3" : "#5e6560";
-    const accentCol = dark ? "#8ec0ff" : "#1b5293";
-    const playingCol = dark ? "#4ade80" : "#15803d";
-    const warnCol = dark ? "#fb923c" : "#c2410c";
+    const {
+      canvasBg,
+      cardBg,
+      headerBg,
+      borderCol,
+      subtleGrid,
+      textCol,
+      mutedCol,
+      accentCol,
+      accentFill,
+      playingCol,
+      targetCol,
+      warnCol,
+      expressionCol,
+    } = studioTheme;
 
-    // 1. Subtle architectural dot grid
+    // 1. Dynamic theme backdrop + subtle architectural dot grid
     board.drawGroup(
       "studio-grid",
       (rec) => {
+        rec.fillStyle = canvasBg;
+        rec.fillRect(-4000, -4000, 12000, 12000);
         rec.fillStyle = subtleGrid;
         for (let gx = -160; gx <= 1400; gx += 32) {
           for (let gy = -80; gy <= 960; gy += 32) {
@@ -2573,20 +2578,20 @@ export function CanvasStudioBoard({
               rec.beginPath();
               rec.moveTo(sx, sy);
               rec.lineTo(sx, sy + sh);
-              rec.strokeStyle = "#7c3aed";
+              rec.strokeStyle = expressionCol;
               rec.lineWidth = 2.2;
               rec.stroke();
 
               rec.beginPath();
               rec.roundRect(sx - 8, sy + sh / 2 - 12, 16, 24, 6);
-              rec.fillStyle = "#7c3aed";
+              rec.fillStyle = expressionCol;
               rec.fill();
-              rec.strokeStyle = "#ffffff";
+              rec.strokeStyle = dark ? canvasBg : "#ffffff";
               rec.lineWidth = 1.4;
               rec.stroke();
 
               rec.font = `700 10px ${FONT}`;
-              rec.fillStyle = "#ffffff";
+              rec.fillStyle = dark ? canvasBg : "#ffffff";
               rec.textAlign = "center";
               rec.fillText("⇔", sx, sy + sh / 2 + 3.5);
               rec.textAlign = "start";
@@ -2805,20 +2810,20 @@ export function CanvasStudioBoard({
                 rec.beginPath();
                 rec.moveTo(lastSpan.endX, lastSpan.y);
                 rec.lineTo(lastSpan.endX, lastSpan.y + lastSpan.height);
-                rec.strokeStyle = "#7c3aed";
+                rec.strokeStyle = expressionCol;
                 rec.lineWidth = 2.2;
                 rec.stroke();
 
                 rec.beginPath();
                 rec.roundRect(hx, hy, handleW, handleH, 6);
-                rec.fillStyle = "#7c3aed";
+                rec.fillStyle = expressionCol;
                 rec.fill();
-                rec.strokeStyle = "#ffffff";
+                rec.strokeStyle = dark ? canvasBg : "#ffffff";
                 rec.lineWidth = 1.4;
                 rec.stroke();
 
                 rec.font = `700 10px ${FONT}`;
-                rec.fillStyle = "#ffffff";
+                rec.fillStyle = dark ? canvasBg : "#ffffff";
                 rec.textAlign = "center";
                 rec.fillText("⇔", lastSpan.endX, hy + handleH / 2 + 3.5);
                 rec.textAlign = "start";
@@ -2931,19 +2936,19 @@ export function CanvasStudioBoard({
           const gh = selectionStretch.height;
           rec.beginPath();
           rec.roundRect(gx, gy, gw, gh, 6);
-          rec.fillStyle = "rgba(124, 58, 237, 0.18)";
+          rec.fillStyle = dark ? "rgba(181, 146, 255, 0.18)" : "rgba(96, 61, 179, 0.16)";
           rec.fill();
-          rec.strokeStyle = "#7c3aed";
+          rec.strokeStyle = expressionCol;
           rec.lineWidth = 2;
           rec.stroke();
 
           const badge = `${selectionStretch.scaleFactor}×`;
           rec.beginPath();
           rec.roundRect(gx + gw - 20, gy - 22, 40, 18, 9);
-          rec.fillStyle = "#7c3aed";
+          rec.fillStyle = expressionCol;
           rec.fill();
           rec.font = `700 10px ${FONT}`;
-          rec.fillStyle = "#ffffff";
+          rec.fillStyle = dark ? canvasBg : "#ffffff";
           rec.textAlign = "center";
           rec.fillText(badge, gx + gw, gy - 9.5);
           rec.textAlign = "start";
@@ -2973,9 +2978,9 @@ export function CanvasStudioBoard({
               const cy = lane.staffY + g.noteheadY + dy;
               rec.beginPath();
               rec.ellipse(cx, cy, 6.2, 4.4, -0.32, 0, Math.PI * 2);
-              rec.fillStyle = "rgba(37, 99, 235, 0.42)";
+              rec.fillStyle = dark ? "rgba(156, 196, 255, 0.36)" : "rgba(56, 98, 175, 0.36)";
               rec.fill();
-              rec.strokeStyle = "#2563eb";
+              rec.strokeStyle = accentCol;
               rec.lineWidth = 1.4;
               rec.stroke();
             }
@@ -2992,10 +2997,10 @@ export function CanvasStudioBoard({
           rec.save();
           rec.beginPath();
           rec.roundRect(mx, my, mw, mh, 4);
-          rec.fillStyle = "rgba(37, 99, 235, 0.14)";
+          rec.fillStyle = dark ? "rgba(156, 196, 255, 0.16)" : "rgba(56, 98, 175, 0.14)";
           rec.fill();
           rec.setLineDash([5, 3]);
-          rec.strokeStyle = "#2563eb";
+          rec.strokeStyle = accentCol;
           rec.lineWidth = 1.6;
           rec.stroke();
           rec.restore();
@@ -3007,19 +3012,19 @@ export function CanvasStudioBoard({
             ? {
                 bar: pianoRollLayout.barByEventId.get(prStartDrag.eventId),
                 text: `Start ${prStartDrag.offsetTick >= 0 ? "+" : ""}${prStartDrag.offsetTick}t`,
-                color: "#d97706",
+                color: targetCol,
               }
             : pianoRollResize?.gateRatio !== undefined
               ? {
                   bar: pianoRollLayout.barByEventId.get(pianoRollResize.eventId),
                   text: `Gate ${Math.round(pianoRollResize.gateRatio * 100)}%`,
-                  color: "#7c3aed",
+                  color: expressionCol,
                 }
               : prVelocityDrag
                 ? {
                     bar: pianoRollLayout.barByEventId.get(prVelocityDrag.eventId),
                     text: `${Math.round(prVelocityDrag.velocity * 100)}% ${dynamicMarkingForVelocity(prVelocityDrag.velocity)}`,
-                    color: "#7c3aed",
+                    color: expressionCol,
                   }
                 : null;
           if (badgeTarget?.bar) {
@@ -3030,7 +3035,7 @@ export function CanvasStudioBoard({
             rec.fillStyle = badgeTarget.color;
             rec.fill();
             rec.font = `700 10px ${FONT}`;
-            rec.fillStyle = "#ffffff";
+            rec.fillStyle = dark ? canvasBg : "#ffffff";
             rec.textAlign = "center";
             rec.fillText(badgeTarget.text, bx, by - 4);
             rec.textAlign = "start";
@@ -3278,13 +3283,16 @@ export function CanvasStudioBoard({
     // 7. Zero-Overlay CanvasIR Studio Surfaces (Top Bar, Parts Row, Inline Note Strip, Metronome, Instrument Rack, Trainer/Tuner, Songbook/Export)
     const surfTheme: SurfaceTheme = {
       dark,
+      canvasBg,
       cardBg,
       headerBg,
       borderCol,
       textCol,
       mutedCol,
       accentCol,
+      accentFill,
       playingCol,
+      targetCol,
     };
     const allSurfaceButtons: SurfaceButtonDef[] = [];
     const mountSurfaceButtons = (btns: readonly SurfaceButtonDef[]) => {
@@ -4203,7 +4211,7 @@ export function CanvasStudioBoard({
       ref={stageShellRef}
       className="canvas-studio-stage-shell"
       data-testid="canvas-studio-shell"
-      style={{ cursor: canvasCursor }}
+      style={{ cursor: canvasCursor, backgroundColor: studioTheme.canvasBg }}
       onPointerMove={handleStagePointerMove}
       onPointerLeave={() => {
         setHoveredButtonId(null);
