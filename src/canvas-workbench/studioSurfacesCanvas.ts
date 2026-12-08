@@ -18,13 +18,16 @@ const FONT = "Inter, ui-sans-serif, system-ui, -apple-system, sans-serif";
 
 export interface SurfaceTheme {
   readonly dark: boolean;
+  readonly canvasBg: string;
   readonly cardBg: string;
   readonly headerBg: string;
   readonly borderCol: string;
   readonly textCol: string;
   readonly mutedCol: string;
   readonly accentCol: string;
+  readonly accentFill: string;
   readonly playingCol: string;
+  readonly targetCol: string;
 }
 
 export interface SurfaceButtonDef {
@@ -54,16 +57,10 @@ export function drawSurfacePillButton(
   rec.fillStyle = btn.primary
     ? theme.accentCol
     : btn.active
-      ? theme.dark
-        ? "rgba(142, 192, 255, 0.24)"
-        : "rgba(27, 82, 147, 0.14)"
+      ? theme.accentFill
       : hovered && !btn.disabled
-        ? theme.dark
-          ? "#2f3531"
-          : "#f2f0e8"
-        : theme.dark
-          ? "#252926"
-          : "#ffffff";
+        ? theme.headerBg
+        : theme.cardBg;
   rec.fill();
   rec.strokeStyle =
     btn.primary || btn.active || (hovered && !btn.disabled) ? theme.accentCol : theme.borderCol;
@@ -78,7 +75,13 @@ export function drawSurfacePillButton(
   }
 
   rec.font = `600 11.5px ${FONT}`;
-  rec.fillStyle = btn.primary ? "#ffffff" : btn.active ? theme.accentCol : theme.textCol;
+  rec.fillStyle = btn.primary
+    ? theme.dark
+      ? theme.canvasBg
+      : "#ffffff"
+    : btn.active
+      ? theme.accentCol
+      : theme.textCol;
   rec.textAlign = "center";
   rec.fillText(
     btn.label,
@@ -727,7 +730,7 @@ export function drawTrainerSurfaceChromeAndButtons(
   rec.fillStyle = state.tunerActive
     ? Math.abs(clampedCents) <= 12
       ? theme.playingCol
-      : "#d97706"
+      : theme.targetCol
     : theme.mutedCol;
   rec.fill();
 

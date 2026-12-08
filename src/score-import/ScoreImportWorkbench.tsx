@@ -4,7 +4,8 @@ import { trainerUrl } from "../app/url";
 import { PlaybackEngine, type PlaybackVoiceFamily } from "../audio/PlaybackEngine";
 import { CanvasStudioBoard, type StudioScorePartView } from "../canvas-workbench/CanvasStudioBoard";
 import type { ScoreViewMode } from "../canvas-workbench/pianoRollCanvas";
-import { THEME_STORAGE_KEY, applyTheme } from "../design/theme";
+import { neutralPalette, resolveStudioTheme } from "../design/palette";
+import { THEME_STORAGE_KEY, applyTheme, readThemePreference, resolvedTheme } from "../design/theme";
 import {
   getPortableInstrumentProfile,
   type PortableInstrumentId,
@@ -59,7 +60,7 @@ interface StudioPart {
   readonly project: EditableArrangementProject;
 }
 
-const PART_COLORS = ["#1b5293", "#15803d", "#b45309", "#7c3aed", "#be123c"] as const;
+const PART_COLORS = resolveStudioTheme("light").partColors;
 
 const STARTER_MELODIES: readonly StarterMelodySpec[] = [
   {
@@ -229,14 +230,29 @@ export function ScoreImportWorkbench() {
   const playbackInstrumentIdRef = useRef<PortableInstrumentId>(playbackInstrumentId);
   playbackInstrumentIdRef.current = playbackInstrumentId;
 
-  // Track theme attribute changes so canvas engraving stays in sync with light/dark theme
+  // Track theme attribute and OS prefers-color-scheme changes so System/Light/Dark stays live
   useEffect(() => {
     const root = document.documentElement;
-    const sync = () => setIsDark(root.dataset.theme === "dark");
-    sync();
-    const obs = new MutationObserver(sync);
+    const media = matchMedia("(prefers-color-scheme: dark)");
+    const syncFromSystem = () => {
+      const pref = readThemePreference();
+      const next = resolvedTheme(pref, media.matches);
+      root.dataset.themePreference = pref;
+      root.dataset.theme = next;
+      document
+        .querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+        ?.setAttribute("content", neutralPalette[next].canvas);
+      setIsDark(next === "dark");
+    };
+    const syncAttr = () => setIsDark(root.dataset.theme === "dark");
+    syncFromSystem();
+    const obs = new MutationObserver(syncAttr);
     obs.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
-    return () => obs.disconnect();
+    media.addEventListener("change", syncFromSystem);
+    return () => {
+      obs.disconnect();
+      media.removeEventListener("change", syncFromSystem);
+    };
   }, []);
 
   const stopPlayback = useCallback(() => {
@@ -267,7 +283,7 @@ export function ScoreImportWorkbench() {
         {
           id: partId,
           label: "Part 1",
-          color: PART_COLORS[0],
+          color: PART_COLORS[0]!,
           instrumentId: playbackInstrumentIdRef.current,
           muted: false,
           project: editable,
@@ -353,19 +369,18 @@ export function ScoreImportWorkbench() {
 
   const anySolo = useMemo(() => parts.some((p) => p.solo), [parts]);
 
-  const partViews = useMemo<StudioScorePartView[]>(
-    () =>
-      parts.map((p) => ({
-        id: p.id,
-        label: p.label,
-        color: p.color,
-        instrumentId: p.instrumentId,
-        muted: anySolo ? !p.solo : p.muted,
-        solo: Boolean(p.solo),
-        arrangement: p.project.arrangement,
-      })),
-    [anySolo, parts],
-  );
+  const partViews = useMemo<StudioScorePartView[]>(() => {
+    const activePartColors = resolveStudioTheme(isDark ? "dark" : "light").partColors;
+    return parts.map((p, idx) => ({
+      id: p.id,
+      label: p.label,
+      color: activePartColors[idx % activePartColors.length] ?? p.color,
+      instrumentId: p.instrumentId,
+      muted: anySolo ? !p.solo : p.muted,
+      solo: Boolean(p.solo),
+      arrangement: p.project.arrangement,
+    }));
+  }, [anySolo, isDark, parts]);
 
   const importedCandidates = useMemo(
     () =>
@@ -1030,7 +1045,7 @@ export function ScoreImportWorkbench() {
             {
               id: partId,
               label: "Part 1",
-              color: PART_COLORS[0],
+              color: PART_COLORS[0]!,
               instrumentId: playbackInstrumentIdRef.current,
               muted: false,
               project: parsed,
@@ -1071,6 +1086,9 @@ export function ScoreImportWorkbench() {
     applyTheme(next);
     document.documentElement.dataset.themePreference = next;
     document.documentElement.dataset.theme = next;
+    document
+      .querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+      ?.setAttribute("content", neutralPalette[next].canvas);
     setIsDark(next === "dark");
   }, [isDark]);
 
