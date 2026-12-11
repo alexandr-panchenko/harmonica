@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { App } from "./app/App";
 import { CalibrationLab, FixtureRecorder, PitchLab, TimingLab } from "./labs/Labs";
+import { ScoreImportWorkbench } from "./score-import/ScoreImportWorkbench";
 import "./styles.css";
 
 const lab = new URLSearchParams(location.search).get("lab");
@@ -15,6 +15,6 @@ const content =
   ) : lab === "calibration" ? (
     <CalibrationLab />
   ) : (
-    <App />
+    <ScoreImportWorkbench />
   );
 createRoot(document.getElementById("root")!).render(<StrictMode>{content}</StrictMode>);

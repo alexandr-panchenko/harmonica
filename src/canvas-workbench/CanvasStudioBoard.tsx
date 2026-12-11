@@ -152,7 +152,7 @@ export interface CanvasStudioBoardProps {
   readonly onLoadSongKey?: (songKey: string) => void;
   readonly onSelectCandidate?: (candidateId: string) => void;
   readonly onLoadAllCandidates?: () => void;
-  readonly onExportFormat?: (fmt: "mid" | "xml" | "abc" | "json" | "trainer") => void;
+  readonly onExportFormat?: (fmt: "mid" | "xml" | "abc" | "json") => void;
   readonly onToggleInstrument: (instrumentId: PortableInstrumentId) => void;
   readonly onSelectPlaybackInstrument: (instrumentId: PortableInstrumentId) => void;
   readonly onSelectPart: (partId: string, eventId?: string) => void;
@@ -3805,11 +3805,6 @@ export function CanvasStudioBoard({
     if (btnId === "export-json") {
       setOpenSurfaceCard(null);
       onExportFormat?.("json");
-      return;
-    }
-    if (btnId === "export-trainer") {
-      setOpenSurfaceCard(null);
-      onExportFormat?.("trainer");
       return;
     }
 
