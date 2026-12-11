@@ -934,7 +934,7 @@ export function drawExportSurfaceChromeAndButtons(
   theme: SurfaceTheme,
 ): SurfaceButtonDef[] {
   const w = 224;
-  const h = 212;
+  const h = 178;
 
   rec.beginPath();
   rec.roundRect(x, y, w, h, 12);
@@ -970,7 +970,6 @@ export function drawExportSurfaceChromeAndButtons(
     { id: "export-xml", x: x + 10, y: y + 70, w: w - 20, h: 28, label: "MusicXML 4.0 (.musicxml)" },
     { id: "export-abc", x: x + 10, y: y + 104, w: w - 20, h: 28, label: "ABC Notation (.abc)" },
     { id: "export-json", x: x + 10, y: y + 138, w: w - 20, h: 28, label: "Project File (.json)" },
-    { id: "export-trainer", x: x + 10, y: y + 172, w: w - 20, h: 28, label: "Legacy Trainer →" },
   ];
 }
 

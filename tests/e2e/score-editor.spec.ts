@@ -34,11 +34,11 @@ async function clickCanvasButton(page: Page, name: string | RegExp, exact = fals
   await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
 }
 
-test("direct nested route /tools/score-import/ returns 200, has ZERO floating HTML overlays, survives refresh, and opens Legacy Trainer via Export surface", async ({
+test("root route / and direct nested route /tools/score-import/ both return 200, have ZERO floating HTML overlays, and survive refresh", async ({
   page,
 }, testInfo) => {
-  const response = await page.goto("tools/score-import/");
-  expect(response?.status()).toBe(200);
+  const rootRes = await page.goto("./");
+  expect(rootRes?.status()).toBe(200);
   await expect(page.getByTestId("canvas-studio-shell")).toBeVisible();
   await expect(page.getByTestId("canvas-ir-board")).toBeVisible({ timeout: 15000 });
 
@@ -54,9 +54,16 @@ test("direct nested route /tools/score-import/ returns 200, has ZERO floating HT
 
   if (testInfo.project.name === "desktop") {
     await clickCanvasButton(page, "Open Export options");
-    await clickCanvasButton(page, "Legacy Trainer →");
-    await expect(page.getByRole("button", { name: /Find a note/i })).toBeVisible();
+    await expect(page.locator('[role="button"][aria-label="Standard MIDI (.mid)"]')).toBeVisible();
+    await expect(page.locator('[role="button"][aria-label="Legacy Trainer →"]')).toHaveCount(0);
+    await clickCanvasButton(page, "Close Export");
   }
+
+  // Direct nested route /tools/score-import/ remains a working HTTP 200 multi-page entry
+  const nestedRes = await page.goto("tools/score-import/");
+  expect(nestedRes?.status()).toBe(200);
+  await expect(page.getByTestId("canvas-studio-shell")).toBeVisible();
+  await expect(page.getByTestId("canvas-ir-board")).toBeVisible({ timeout: 15000 });
 });
 
 test("zero-overlay Canvas Studio: Inline Note Strip, Physical Metronome (Play/Click/Tap), Instrument Rack, Songbook multi-track, Inst labels, and Undo/Redo", async ({
@@ -72,7 +79,7 @@ test("zero-overlay Canvas Studio: Inline Note Strip, Physical Metronome (Play/Cl
     }
   });
 
-  await page.goto("tools/score-import/");
+  await page.goto("./");
   await expect(page.getByTestId("canvas-ir-board")).toBeVisible({ timeout: 15000 });
 
   const noteButtons = page.locator('[role="button"][aria-label^="Note "]');
@@ -160,7 +167,7 @@ test("direct canvas interactions: drag pitch, swap notes, multi-select transpose
   const pageErrors: string[] = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
 
-  await page.goto("tools/score-import/");
+  await page.goto("./");
   await expect(page.getByTestId("canvas-ir-board")).toBeVisible({ timeout: 10000 });
 
   const notes = page.getByRole("button", { name: /^Note / });
@@ -245,7 +252,7 @@ test("unified Trainer & Analog Needle Tuner Surface works across Practice, Find,
   const pageErrors: string[] = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
 
-  await page.goto("tools/score-import/");
+  await page.goto("./");
   await expect(page.getByTestId("canvas-ir-board")).toBeVisible({ timeout: 15000 });
 
   // Toggle Solfège naming & Staff note labels right on Score Top Bar
@@ -293,7 +300,7 @@ test("Canvas Studio Light, Dark, and System themes recolor cleanly without alter
 }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "desktop theme verification");
   await page.emulateMedia({ colorScheme: "light" });
-  await page.goto("tools/score-import/");
+  await page.goto("./");
   await expect(page.getByTestId("canvas-ir-board")).toBeVisible({ timeout: 15000 });
 
   // 1. System follows browser colorScheme dynamically when preference is system
@@ -332,7 +339,7 @@ test("phone zero-overlay Canvas Studio keeps viewport overflow-free in Light and
 }, testInfo) => {
   test.skip(testInfo.project.name !== "mobile", "phone viewport check");
   await page.emulateMedia({ colorScheme: "light" });
-  await page.goto("tools/score-import/");
+  await page.goto("./");
   await expect(page.getByTestId("canvas-ir-board")).toBeVisible({ timeout: 15000 });
   await expect(
     page.locator(

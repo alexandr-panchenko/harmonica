@@ -1,6 +1,5 @@
 import { Midi } from "@tonejs/midi";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { trainerUrl } from "../app/url";
 import { PlaybackEngine, type PlaybackVoiceFamily } from "../audio/PlaybackEngine";
 import { CanvasStudioBoard, type StudioScorePartView } from "../canvas-workbench/CanvasStudioBoard";
 import type { ScoreViewMode } from "../canvas-workbench/pianoRollCanvas";
@@ -1102,12 +1101,7 @@ export function ScoreImportWorkbench() {
   );
 
   const handleExportFormat = useCallback(
-    (fmt: "mid" | "xml" | "abc" | "json" | "trainer") => {
-      if (fmt === "trainer") {
-        stopPlayback();
-        window.location.href = trainerUrl();
-        return;
-      }
+    (fmt: "mid" | "xml" | "abc" | "json") => {
       if (!arrangement) return;
       if (fmt === "mid") {
         downloadBlob(`${arrangement.title}.mid`, serializeMultiPartToMidi(partViews), "audio/midi");
